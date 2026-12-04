@@ -1,0 +1,6 @@
+{
+  "name": "Yayasan Cendekia Nusantara",
+  "description": "Sistem manajemen terpadu dan portal profil Yayasan Cendekia Nusantara beserta unit-unit kerja di bawah naungannya.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,482 @@
+import type {
+  AcademicCalendarEvent,
+  AcademicYearRecord,
+  AppUpdateStatus,
+  AuthStatus,
+  AuthUser,
+  ClassGroupRecord,
+  CurriculumStandardRecord,
+  DayOfWeek,
+  FoundationDatabase,
+  FoundationInfo,
+  FoundationUnit,
+  PublicInquiry,
+  PublicSiteData,
+  ScheduleEntry,
+  StudentRecord,
+  SubjectRecord,
+  TeacherRecord,
+  UnitMember,
+  UnitProgram,
+  UnitTransaction,
+  UpdateHistoryEntry,
+  UserAccountSummary,
+  UserRole,
+} from '../types/foundation';
+
+let inMemoryToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryToken;
+}
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options?.headers as Record<string, string> | undefined),
+  };
+  if (inMemoryToken) {
+    headers['Authorization'] = `Bearer ${inMemoryToken}`;
+  }
+
+  const res = await fetch(url, {
+    ...options,
+    headers,
+  });
+  if (!res.ok) {
+    let message = 'Terjadi kesalahan pada server.';
+    try {
+      const err = (await res.json()) as { error?: string };
+      if (err.error) message = err.error;
+    } catch {
+      // ignore json parse error
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  getPublicSite(): Promise<PublicSiteData> {
+    return request<PublicSiteData>('/api/public');
+  },
+
+  submitInquiry(payload: {
+    senderName: string;
+    senderContact: string;
+    targetUnitId: string;
+    message: string;
+  }): Promise<{ ok: boolean; id: string }> {
+    return request('/api/public/inquiries', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getAuthStatus(): Promise<AuthStatus> {
+    return request<AuthStatus>('/api/auth/status');
+  },
+
+  bootstrapAdmin(payload: {
+    email: string;
+    fullName: string;
+    password: string;
+  }): Promise<{ token: string; user: AuthUser }> {
+    return request('/api/auth/bootstrap-admin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  login(payload: {
+    email: string;
+    password: string;
+  }): Promise<{ token: string; user: AuthUser }> {
+    return request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getUsers(): Promise<UserAccountSummary[]> {
+    return request<UserAccountSummary[]>('/api/auth/users');
+  },
+
+  createUser(payload: {
+    email: string;
+    fullName: string;
+    password: string;
+    role: UserRole;
+    unitId?: string;
+    unitIds?: string[];
+  }): Promise<UserAccountSummary> {
+    return request<UserAccountSummary>('/api/auth/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteUser(id: string): Promise<{ ok: boolean }> {
+    return request(`/api/auth/users/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getInquiries(): Promise<PublicInquiry[]> {
+    return request<PublicInquiry[]>('/api/inquiries');
+  },
+
+  updateInquiryStatus(id: string, status: 'Baru' | 'Ditindaklanjuti'): Promise<PublicInquiry> {
+    return request(`/api/inquiries/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  deleteInquiry(id: string): Promise<{ ok: boolean }> {
+    return request(`/api/inquiries/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getFoundation(): Promise<FoundationDatabase> {
+    return request<FoundationDatabase>('/api/foundation');
+  },
+
+  updateFoundation(payload: Partial<FoundationInfo>): Promise<FoundationDatabase> {
+    return request<FoundationDatabase>('/api/foundation', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  createUnit(payload: Omit<FoundationUnit, 'id'>): Promise<{ unit: FoundationUnit; db: FoundationDatabase }> {
+    return request('/api/units', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateUnit(
+    id: string,
+    payload: Partial<FoundationUnit>
+  ): Promise<{ unit: FoundationUnit; db: FoundationDatabase }> {
+    return request(`/api/units/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteUnit(id: string): Promise<FoundationDatabase> {
+    return request(`/api/units/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createProgram(payload: Omit<UnitProgram, 'id'>): Promise<{ program: UnitProgram; db: FoundationDatabase }> {
+    return request('/api/programs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateProgram(
+    id: string,
+    payload: Partial<UnitProgram>
+  ): Promise<{ program: UnitProgram; db: FoundationDatabase }> {
+    return request(`/api/programs/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteProgram(id: string): Promise<FoundationDatabase> {
+    return request(`/api/programs/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createTransaction(
+    payload: Omit<UnitTransaction, 'id'>
+  ): Promise<{ transaction: UnitTransaction; db: FoundationDatabase }> {
+    return request('/api/transactions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteTransaction(id: string): Promise<FoundationDatabase> {
+    return request(`/api/transactions/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createMember(payload: Omit<UnitMember, 'id'>): Promise<{ member: UnitMember; db: FoundationDatabase }> {
+    return request('/api/members', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateMember(
+    id: string,
+    payload: Partial<UnitMember>
+  ): Promise<{ member: UnitMember; db: FoundationDatabase }> {
+    return request(`/api/members/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteMember(id: string): Promise<FoundationDatabase> {
+    return request(`/api/members/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createTeacher(payload: Omit<TeacherRecord, 'id'>): Promise<{ teacher: TeacherRecord; db: FoundationDatabase }> {
+    return request('/api/teachers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateTeacher(
+    id: string,
+    payload: Partial<TeacherRecord>
+  ): Promise<{ teacher: TeacherRecord; db: FoundationDatabase }> {
+    return request(`/api/teachers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteTeacher(id: string): Promise<FoundationDatabase> {
+    return request(`/api/teachers/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createStudent(payload: Omit<StudentRecord, 'id'>): Promise<{ student: StudentRecord; db: FoundationDatabase }> {
+    return request('/api/students', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateStudent(
+    id: string,
+    payload: Partial<StudentRecord>
+  ): Promise<{ student: StudentRecord; db: FoundationDatabase }> {
+    return request(`/api/students/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteStudent(id: string): Promise<FoundationDatabase> {
+    return request(`/api/students/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createAcademicYear(
+    payload: Omit<AcademicYearRecord, 'id'>
+  ): Promise<{ academicYear: AcademicYearRecord; db: FoundationDatabase }> {
+    return request('/api/curriculum/academic-years', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateAcademicYear(
+    id: string,
+    payload: Partial<AcademicYearRecord>
+  ): Promise<{ academicYear: AcademicYearRecord; db: FoundationDatabase }> {
+    return request(`/api/curriculum/academic-years/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteAcademicYear(id: string): Promise<FoundationDatabase> {
+    return request(`/api/curriculum/academic-years/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createSubject(
+    payload: Omit<SubjectRecord, 'id'>
+  ): Promise<{ subject: SubjectRecord; db: FoundationDatabase }> {
+    return request('/api/curriculum/subjects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateSubject(
+    id: string,
+    payload: Partial<SubjectRecord>
+  ): Promise<{ subject: SubjectRecord; db: FoundationDatabase }> {
+    return request(`/api/curriculum/subjects/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteSubject(id: string): Promise<FoundationDatabase> {
+    return request(`/api/curriculum/subjects/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createSchedule(
+    payload: Omit<ScheduleEntry, 'id'>
+  ): Promise<{ schedule: ScheduleEntry; db: FoundationDatabase }> {
+    return request('/api/curriculum/schedules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateSchedule(
+    id: string,
+    payload: Partial<ScheduleEntry>
+  ): Promise<{ schedule: ScheduleEntry; db: FoundationDatabase }> {
+    return request(`/api/curriculum/schedules/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteSchedule(id: string): Promise<FoundationDatabase> {
+    return request(`/api/curriculum/schedules/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createClassGroup(
+    payload: Omit<ClassGroupRecord, 'id'>
+  ): Promise<{ classGroup: ClassGroupRecord; db: FoundationDatabase }> {
+    return request('/api/curriculum/class-groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateClassGroup(
+    id: string,
+    payload: Partial<ClassGroupRecord>
+  ): Promise<{ classGroup: ClassGroupRecord; db: FoundationDatabase }> {
+    return request(`/api/curriculum/class-groups/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteClassGroup(id: string): Promise<FoundationDatabase> {
+    return request(`/api/curriculum/class-groups/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createCurriculumStandard(
+    payload: Omit<CurriculumStandardRecord, 'id'>
+  ): Promise<{ standard: CurriculumStandardRecord; db: FoundationDatabase }> {
+    return request('/api/curriculum/standards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateCurriculumStandard(
+    id: string,
+    payload: Partial<CurriculumStandardRecord>
+  ): Promise<{ standard: CurriculumStandardRecord; db: FoundationDatabase }> {
+    return request(`/api/curriculum/standards/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteCurriculumStandard(id: string): Promise<FoundationDatabase> {
+    return request(`/api/curriculum/standards/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createCalendarEvent(
+    payload: Omit<AcademicCalendarEvent, 'id'>
+  ): Promise<{ event: AcademicCalendarEvent; db: FoundationDatabase }> {
+    return request('/api/curriculum/calendar-events', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateCalendarEvent(
+    id: string,
+    payload: Partial<AcademicCalendarEvent>
+  ): Promise<{ event: AcademicCalendarEvent; db: FoundationDatabase }> {
+    return request(`/api/curriculum/calendar-events/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteCalendarEvent(id: string): Promise<FoundationDatabase> {
+    return request(`/api/curriculum/calendar-events/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  updateActiveScheduleDays(
+    unitId: string,
+    activeDays: DayOfWeek[]
+  ): Promise<{ unit: FoundationUnit; db: FoundationDatabase }> {
+    return request(`/api/curriculum/units/${unitId}/active-days`, {
+      method: 'PUT',
+      body: JSON.stringify({ activeDays }),
+    });
+  },
+
+  getAppUpdateStatus(): Promise<AppUpdateStatus> {
+    return request('/api/system/update-status');
+  },
+
+  saveAppUpdateConfig(payload: {
+    repoUrl: string;
+    branch: string;
+    autoBuildAfterUpdate: boolean;
+  }): Promise<AppUpdateStatus> {
+    return request('/api/system/update-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  checkAppUpdate(payload?: {
+    repoUrl?: string;
+    branch?: string;
+  }): Promise<AppUpdateStatus> {
+    return request('/api/system/check-update', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  applyAppUpdate(payload?: {
+    repoUrl?: string;
+    branch?: string;
+    autoBuildAfterUpdate?: boolean;
+  }): Promise<{ status: AppUpdateStatus; result: UpdateHistoryEntry }> {
+    return request('/api/system/apply-update', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    });
+  },
+};

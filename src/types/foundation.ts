@@ -1,0 +1,344 @@
+export type UnitCategory =
+  | 'Formal'
+  | 'Non Formal'
+  | 'Extrakurikuler'
+  | 'Organisasi';
+
+export type UnitStatus = 'Aktif' | 'Persiapan' | 'Nonaktif';
+
+export type ProgramStatus = 'Perencanaan' | 'Berjalan' | 'Selesai';
+
+export type TransactionType = 'Pemasukan' | 'Pengeluaran';
+
+export type UserRole = 'PENGURUS_YAYASAN' | 'PENGURUS_UNIT';
+
+export type ScholarshipStatus = 'Beasiswa Penuh' | 'Subsidi Sebagian' | 'Reguler';
+
+export type StudentStatus = 'Aktif' | 'Lulus' | 'Cuti';
+
+export type TeacherStatus = 'Aktif' | 'Cuti' | 'Nonaktif';
+
+export type StructureLevel =
+  | 'Pembina'
+  | 'Pengawas'
+  | 'Pengurus Harian'
+  | 'Kepala Unit'
+  | 'Pengurus Unit'
+  | 'Wakil / Sekretaris'
+  | 'Koordinator / Bidang'
+  | 'Pelaksana / Anggota';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  unitId?: string;
+  unitIds?: string[];
+}
+
+export interface AuthStatus {
+  adminClaimed: boolean;
+  hasEnvAdminPasscode: boolean;
+}
+
+export interface UserAccountSummary {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  unitId?: string;
+  unitIds?: string[];
+  createdAt: string;
+}
+
+export interface PublicInquiry {
+  id: string;
+  senderName: string;
+  senderContact: string;
+  targetUnitId: string;
+  message: string;
+  status: 'Baru' | 'Ditindaklanjuti';
+  createdAt: string;
+}
+
+export interface FoundationInfo {
+  name: string;
+  tagline: string;
+  legalNumber: string;
+  establishedYear: number;
+  headquarters: string;
+  chairperson: string;
+  email: string;
+  phone: string;
+  vision: string;
+  mission: string[];
+  heroImage: string;
+  logoUrl?: string;
+}
+
+export interface FoundationUnit {
+  id: string;
+  code: string;
+  name: string;
+  category: UnitCategory;
+  unitType?: string;
+  headName: string;
+  location: string;
+  establishedYear: number;
+  status: UnitStatus;
+  annualBudget: number;
+  beneficiariesCount: number;
+  description: string;
+  imageUrl: string;
+  activeScheduleDays?: DayOfWeek[];
+}
+
+export interface UnitProgram {
+  id: string;
+  unitId: string;
+  title: string;
+  coordinator: string;
+  status: ProgramStatus;
+  progress: number;
+  targetBeneficiaries: number;
+  budgetAllocated: number;
+  budgetUsed: number;
+  deadline: string;
+  summary: string;
+}
+
+export interface UnitTransaction {
+  id: string;
+  unitId: string;
+  date: string;
+  type: TransactionType;
+  category: string;
+  description: string;
+  amount: number;
+  referenceCode: string;
+}
+
+export interface TeacherRecord {
+  id: string;
+  nip: string;
+  fullName: string;
+  unitId: string;
+  subject: string;
+  education?: string;
+  email: string;
+  phone: string;
+  status: TeacherStatus;
+  joinedYear: number;
+}
+
+export interface UnitMember {
+  id: string;
+  unitId: string; // 'YAYASAN' for central officials, or specific unit id
+  teacherId?: string; // linked TeacherRecord id when appointed from unit's teachers
+  fullName: string;
+  role: string;
+  division: string;
+  structureLevel?: StructureLevel;
+  officialIdNumber?: string;
+  termPeriod?: string;
+  email: string;
+  phone: string;
+  joinedYear: number;
+}
+
+export type SemesterType = 'Ganjil' | 'Genap';
+
+export type AcademicYearStatus = 'Aktif' | 'Direncanakan' | 'Arsip';
+
+export type SubjectGroup =
+  | 'Pendidikan Agama & Diniyah'
+  | 'Umum Nasional'
+  | 'Muatan Lokal & Bahasa';
+
+export type DayOfWeek = 'Senin' | 'Selasa' | 'Rabu' | 'Kamis' | 'Jumat' | 'Sabtu' | 'Minggu';
+
+export interface AcademicYearRecord {
+  id: string;
+  unitId: string;
+  yearLabel: string; // e.g. '2026/2027'
+  semester: SemesterType;
+  curriculumFramework: string;
+  startDate: string;
+  endDate: string;
+  status: AcademicYearStatus;
+}
+
+export interface SubjectRecord {
+  id: string;
+  unitId: string;
+  academicYearId: string;
+  code: string;
+  name: string;
+  subjectGroup: SubjectGroup;
+  gradeScope: string;
+  weeklyHours: number;
+  teacherId?: string;
+  teacherName?: string;
+}
+
+export interface ScheduleEntry {
+  id: string;
+  unitId: string;
+  academicYearId: string;
+  subjectId: string;
+  teacherId?: string;
+  className: string;
+  day: DayOfWeek;
+  startTime: string;
+  endTime: string;
+  room: string;
+}
+
+export type SyllabusStatus = 'Tersusun' | 'Revisi' | 'Belum Tersusun';
+
+export type AcademicEventType =
+  | 'KBM Efektif'
+  | 'Ujian & Asesmen'
+  | 'Pembagian Rapor'
+  | 'Kegiatan Diniyah'
+  | 'Hari Libur';
+
+export interface ClassGroupRecord {
+  id: string;
+  unitId: string;
+  academicYearId: string;
+  name: string; // e.g. 'Kelas 5A', 'Kelas XI IPA 1'
+  gradeLevel: string; // e.g. 'Kelas 5', 'Kelas VIII', 'Kelas XI'
+  programTrack: string; // e.g. 'Reguler', 'Tahfidz', 'IPA', 'Keagamaan'
+  homeroomTeacherId?: string;
+  homeroomTeacherName?: string;
+  room: string;
+  capacity: number;
+  studentCount: number;
+}
+
+export interface CurriculumStandardRecord {
+  id: string;
+  unitId: string;
+  academicYearId: string;
+  subjectId: string;
+  kkmScore: number; // e.g. 75 or 78
+  formativeWeight: number; // %
+  midtermWeight: number; // %
+  finalWeight: number; // %
+  competencyFocus: string; // ATP / Capaian Pembelajaran ringkas
+  syllabusStatus: SyllabusStatus;
+}
+
+export interface AcademicCalendarEvent {
+  id: string;
+  unitId: string;
+  academicYearId: string;
+  title: string;
+  eventType: AcademicEventType;
+  startDate: string;
+  endDate: string;
+  notes?: string;
+}
+
+export interface StudentRecord {
+  id: string;
+  nis: string;
+  fullName: string;
+  unitId: string;
+  gradeLevel: string;
+  guardianName: string;
+  guardianPhone: string;
+  scholarshipStatus: ScholarshipStatus;
+  status: StudentStatus;
+  enrollmentYear: number;
+}
+
+export interface FoundationDatabase {
+  foundation: FoundationInfo;
+  units: FoundationUnit[];
+  programs: UnitProgram[];
+  transactions: UnitTransaction[];
+  members: UnitMember[];
+  teachers: TeacherRecord[];
+  students: StudentRecord[];
+  academicYears: AcademicYearRecord[];
+  subjects: SubjectRecord[];
+  schedules: ScheduleEntry[];
+  classGroups: ClassGroupRecord[];
+  curriculumStandards: CurriculumStandardRecord[];
+  calendarEvents: AcademicCalendarEvent[];
+}
+
+export interface PublicSiteData {
+  foundation: FoundationInfo;
+  units: FoundationUnit[];
+  programs: Array<{
+    id: string;
+    unitId: string;
+    title: string;
+    status: ProgramStatus;
+    progress: number;
+    targetBeneficiaries: number;
+    summary: string;
+  }>;
+  centralBoard: Array<{
+    id: string;
+    fullName: string;
+    role: string;
+    division: string;
+    structureLevel?: StructureLevel;
+  }>;
+  unitBoard: Array<{
+    id: string;
+    unitId: string;
+    fullName: string;
+    role: string;
+    division: string;
+    structureLevel?: StructureLevel;
+  }>;
+}
+
+export interface GitHubCommitSnapshot {
+  sha: string;
+  shortSha: string;
+  message: string;
+  authorName: string;
+  committedAt: string;
+  htmlUrl?: string;
+}
+
+export interface UpdateHistoryEntry {
+  id: string;
+  appliedAt: string;
+  appliedBy: string;
+  repoUrl: string;
+  branch: string;
+  commitSha: string;
+  shortSha: string;
+  commitMessage: string;
+  filesUpdated: number;
+  buildExecuted: boolean;
+  buildSuccess: boolean;
+  dependenciesChanged: boolean;
+  notes: string;
+}
+
+export interface AppUpdateStatus {
+  repoUrl: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  autoBuildAfterUpdate: boolean;
+  localVersion: string;
+  hasGitRepo: boolean;
+  localCommitSha: string | null;
+  localShortSha: string | null;
+  lastCheckedAt: string | null;
+  lastRemoteCommit: GitHubCommitSnapshot | null;
+  updateAvailable: boolean;
+  hasServerGitHubToken: boolean;
+  history: UpdateHistoryEntry[];
+}
+

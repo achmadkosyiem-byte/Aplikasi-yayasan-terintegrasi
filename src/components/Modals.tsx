@@ -1,0 +1,2832 @@
+import { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
+import type {
+  AcademicCalendarEvent,
+  AcademicEventType,
+  AcademicYearRecord,
+  AcademicYearStatus,
+  ClassGroupRecord,
+  CurriculumStandardRecord,
+  DayOfWeek,
+  FoundationInfo,
+  FoundationUnit,
+  ProgramStatus,
+  ScheduleEntry,
+  ScholarshipStatus,
+  SemesterType,
+  StructureLevel,
+  StudentRecord,
+  StudentStatus,
+  SubjectGroup,
+  SubjectRecord,
+  SyllabusStatus,
+  TeacherRecord,
+  TeacherStatus,
+  TransactionType,
+  UnitCategory,
+  UnitMember,
+  UnitProgram,
+  UnitStatus,
+  UnitTransaction,
+} from '../types/foundation';
+
+const UNIT_CATEGORIES: UnitCategory[] = [
+  'Formal',
+  'Non Formal',
+  'Extrakurikuler',
+  'Organisasi',
+];
+
+const YAYASAN_STRUCTURE_LEVELS: StructureLevel[] = [
+  'Pembina',
+  'Pengawas',
+  'Pengurus Harian',
+];
+
+const UNIT_LEADERSHIP_LEVELS: StructureLevel[] = [
+  'Kepala Unit',
+  'Pengurus Unit',
+  'Koordinator / Bidang',
+  'Pelaksana / Anggota',
+];
+
+const UNIT_TEACHER_STRUCTURE_LEVELS: StructureLevel[] = [
+  'Koordinator / Bidang',
+  'Pelaksana / Anggota',
+];
+
+const UNIT_STATUSES: UnitStatus[] = ['Aktif', 'Persiapan', 'Nonaktif'];
+const PROGRAM_STATUSES: ProgramStatus[] = ['Perencanaan', 'Berjalan', 'Selesai'];
+
+const PRESET_UNIT_IMAGES = [
+  { label: 'Kompleks Pesantren & Madrasah', url: '/src/assets/images/hero_yayasan_islami_1796390805196.jpg' },
+  { label: 'Unit Formal / Sekolah Islam', url: '/src/assets/images/unit_pendidikan_sekolah_1796386942448.jpg' },
+  { label: 'Unit Non Formal / TPQ & Madin', url: '/src/assets/images/unit_sosial_kemanusiaan_1796386942890.jpg' },
+  { label: 'Unit Vokasi & Keterampilan', url: '/src/assets/images/unit_ekonomi_umkm_1796386943594.jpg' },
+  { label: 'Unit Ekstrakurikuler / Gelanggang', url: '/src/assets/images/unit_kesehatan_klinik_1796386943568.jpg' },
+  { label: 'Tanpa Foto (Kartu Tipografis)', url: '' },
+];
+
+const UNIT_TYPE_PRESETS: Record<UnitCategory, string[]> = {
+  Formal: [
+    'SD / MI (Madrasah Ibtidaiyah)',
+    'SMP / MTs (Madrasah Tsanawiyah)',
+    'SMA / MA (Madrasah Aliyah)',
+    'SMK Islam Terpadu',
+  ],
+  'Non Formal': [
+    'TPQ & Madin Ula (Diniyah Awaliyah)',
+    'Madin Wustha & Tahfidz Al-Qur\'an',
+    'Madin Ulya & Kajian Kitab',
+    'PKBM (Paket A/B/C) & Kursus Vokasi',
+  ],
+  Extrakurikuler: [
+    'Pramuka Santri, Hadroh, Kaligrafi & Robotik',
+    'Seni Budaya Islam & Olahraga Sunnah',
+  ],
+  Organisasi: [
+    'OSIS, Organisasi Santri, Alumni & Lazis',
+    'Ikatan Alumni & Relawan Dakwah Sosial',
+  ],
+};
+
+interface ModalShellProps {
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}
+
+function ModalShell({ title, subtitle, onClose, children }: ModalShellProps) {
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+    >
+      <div className="w-full max-w-xl bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200">
+          <div>
+            <h2 id="modal-title" className="text-lg font-semibold text-slate-900">
+              {title}
+            </h2>
+            {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 -mr-2 text-slate-400 hover:text-slate-700 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+            aria-label="Tutup dialog"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-6 overflow-y-auto">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+const inputCls =
+  'w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800 transition-colors';
+const labelCls = 'block text-xs font-medium text-slate-700 mb-1.5';
+
+export function UnitModal({
+  initialUnit,
+  canEditLeadership = true,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  initialUnit?: FoundationUnit | null;
+  canEditLeadership?: boolean;
+  onClose: () => void;
+  onSubmit: (data: Omit<FoundationUnit, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const [name, setName] = useState(initialUnit?.name ?? '');
+  const [code, setCode] = useState(initialUnit?.code ?? 'YCN-FRM-04');
+  const [category, setCategory] = useState<UnitCategory>(initialUnit?.category ?? 'Formal');
+  const [unitType, setUnitType] = useState(
+    initialUnit?.unitType ?? 'SD / MI (Madrasah Ibtidaiyah)'
+  );
+  const [headName, setHeadName] = useState(initialUnit?.headName ?? '');
+  const [location, setLocation] = useState(initialUnit?.location ?? '');
+  const [establishedYear, setEstablishedYear] = useState(
+    String(initialUnit?.establishedYear ?? new Date().getFullYear())
+  );
+  const [status, setStatus] = useState<UnitStatus>(initialUnit?.status ?? 'Aktif');
+  const [annualBudget, setAnnualBudget] = useState(String(initialUnit?.annualBudget ?? 250000000));
+  const [beneficiariesCount, setBeneficiariesCount] = useState(
+    String(initialUnit?.beneficiariesCount ?? 100)
+  );
+  const [description, setDescription] = useState(initialUnit?.description ?? '');
+  const [imageUrl, setImageUrl] = useState(initialUnit?.imageUrl ?? '');
+  const [error, setError] = useState('');
+
+  const handleCategoryChange = (nextCategory: UnitCategory) => {
+    setCategory(nextCategory);
+    if (!initialUnit) {
+      setUnitType(UNIT_TYPE_PRESETS[nextCategory][0] || '');
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !code.trim() || !headName.trim()) {
+      setError('Nama unit, kode unit, dan kepala unit wajib diisi.');
+      return;
+    }
+    setError('');
+    await onSubmit({
+      code: code.trim(),
+      name: name.trim(),
+      category,
+      unitType: unitType.trim() || undefined,
+      headName: headName.trim(),
+      location: location.trim() || 'Kantor Pusat Yayasan',
+      establishedYear: Number(establishedYear) || new Date().getFullYear(),
+      status,
+      annualBudget: Math.max(0, Number(annualBudget) || 0),
+      beneficiariesCount: Math.max(0, Number(beneficiariesCount) || 0),
+      description: description.trim(),
+      imageUrl,
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialUnit ? 'Ubah Data Unit Kerja' : 'Tambah Unit Kerja Baru'}
+      subtitle="Daftarkan atau perbarui unit pelaksana di bawah naungan yayasan."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-lg">
+            {error}
+          </p>
+        )}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="sm:col-span-2">
+            <label className={labelCls}>Nama Unit</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Contoh: Pesantren & Pusat Tahfidz"
+              className={inputCls}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Kode Unit</label>
+            <input
+              type="text"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="YCN-EDU-05"
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Kategori Unit</label>
+            <select
+              value={category}
+              onChange={(e) => handleCategoryChange(e.target.value as UnitCategory)}
+              className={inputCls}
+            >
+              {UNIT_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Status Operasional</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as UnitStatus)}
+              className={inputCls}
+            >
+              {UNIT_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>
+            Bentuk / Jenis Satuan (Contoh: SD/MI, SMP/MTs, TPQ/Madin Ula, Madin Wustha)
+          </label>
+          <input
+            type="text"
+            list="unit-type-presets"
+            value={unitType}
+            onChange={(e) => setUnitType(e.target.value)}
+            placeholder="Contoh: SD / MI (Madrasah Ibtidaiyah) atau TPQ & Madin Ula"
+            className={inputCls}
+          />
+          <datalist id="unit-type-presets">
+            {UNIT_TYPE_PRESETS[category].map((preset) => (
+              <option key={preset} value={preset} />
+            ))}
+          </datalist>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>
+              Kepala Unit {!canEditLeadership && '(Ditetapkan Yayasan)'}
+            </label>
+            <input
+              type="text"
+              value={headName}
+              onChange={(e) => setHeadName(e.target.value)}
+              placeholder="Nama lengkap & gelar"
+              disabled={!canEditLeadership}
+              className={`${inputCls} ${!canEditLeadership ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''}`}
+              required={canEditLeadership}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Lokasi Operasional</label>
+            <input
+              type="text"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder="Contoh: Gedung Barat, Bogor"
+              className={inputCls}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Anggaran Tahunan (Rp)</label>
+            <input
+              type="number"
+              min={0}
+              step={100000}
+              value={annualBudget}
+              onChange={(e) => setAnnualBudget(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Penerima Manfaat</label>
+            <input
+              type="number"
+              min={0}
+              value={beneficiariesCount}
+              onChange={(e) => setBeneficiariesCount(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Tahun Berdiri</label>
+            <input
+              type="number"
+              min={1950}
+              max={2050}
+              value={establishedYear}
+              onChange={(e) => setEstablishedYear(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Visual / Dokumentasi Unit</label>
+          <select
+            value={imageUrl}
+            onChange={(e) => setImageUrl(e.target.value)}
+            className={inputCls}
+          >
+            {PRESET_UNIT_IMAGES.map((img) => (
+              <option key={img.label} value={img.url}>
+                {img.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className={labelCls}>Mandat & Ruang Lingkup Unit</label>
+          <textarea
+            rows={3}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Jelaskan layanan utama dan sasaran kerja unit ini..."
+            className={inputCls}
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors whitespace-nowrap"
+          >
+            {saving ? 'Menyimpan...' : initialUnit ? 'Simpan Perubahan' : 'Simpan Unit'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function ProgramModal({
+  units,
+  defaultUnitId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  units: FoundationUnit[];
+  defaultUnitId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<UnitProgram, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const [unitId, setUnitId] = useState(defaultUnitId || units[0]?.id || '');
+  const [title, setTitle] = useState('');
+  const [coordinator, setCoordinator] = useState('');
+  const [status, setStatus] = useState<ProgramStatus>('Berjalan');
+  const [progress, setProgress] = useState('25');
+  const [targetBeneficiaries, setTargetBeneficiaries] = useState('100');
+  const [budgetAllocated, setBudgetAllocated] = useState('100000000');
+  const [budgetUsed, setBudgetUsed] = useState('0');
+  const [deadline, setDeadline] = useState('2026-12-31');
+  const [summary, setSummary] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitId || !title.trim()) return;
+    await onSubmit({
+      unitId,
+      title: title.trim(),
+      coordinator: coordinator.trim() || 'Koordinator Unit',
+      status,
+      progress: status === 'Selesai' ? 100 : Math.min(100, Math.max(0, Number(progress) || 0)),
+      targetBeneficiaries: Math.max(0, Number(targetBeneficiaries) || 0),
+      budgetAllocated: Math.max(0, Number(budgetAllocated) || 0),
+      budgetUsed: Math.max(0, Number(budgetUsed) || 0),
+      deadline,
+      summary: summary.trim(),
+    });
+  };
+
+  return (
+    <ModalShell
+      title="Tambah Program Kerja Unit"
+      subtitle="Tetapkan target, anggaran, dan penanggung jawab program di bawah unit."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className={labelCls}>Unit Pelaksana</label>
+          <select
+            value={unitId}
+            onChange={(e) => setUnitId(e.target.value)}
+            className={inputCls}
+            required
+          >
+            {units.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.code} — {u.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className={labelCls}>Nama Program Kerja</label>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Contoh: Beasiswa Santri & Pelajar Yatim"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Penanggung Jawab</label>
+            <input
+              type="text"
+              value={coordinator}
+              onChange={(e) => setCoordinator(e.target.value)}
+              placeholder="Nama koordinator"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Status Program</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as ProgramStatus)}
+              className={inputCls}
+            >
+              {PROGRAM_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Progres (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={progress}
+              onChange={(e) => setProgress(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Target Penerima</label>
+            <input
+              type="number"
+              min={0}
+              value={targetBeneficiaries}
+              onChange={(e) => setTargetBeneficiaries(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Target Selesai</label>
+            <input
+              type="date"
+              value={deadline}
+              onChange={(e) => setDeadline(e.target.value)}
+              className={`${inputCls} font-mono`}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Alokasi Anggaran (Rp)</label>
+            <input
+              type="number"
+              min={0}
+              step={100000}
+              value={budgetAllocated}
+              onChange={(e) => setBudgetAllocated(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Realisasi Terpakai (Rp)</label>
+            <input
+              type="number"
+              min={0}
+              step={100000}
+              value={budgetUsed}
+              onChange={(e) => setBudgetUsed(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Ringkasan Kegiatan</label>
+          <textarea
+            rows={2}
+            value={summary}
+            onChange={(e) => setSummary(e.target.value)}
+            placeholder="Uraian singkat sasaran dan metode pelaksanaan..."
+            className={inputCls}
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : 'Simpan Program'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function TransactionModal({
+  units,
+  defaultUnitId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  units: FoundationUnit[];
+  defaultUnitId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<UnitTransaction, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const [unitId, setUnitId] = useState(defaultUnitId || units[0]?.id || '');
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [type, setType] = useState<TransactionType>('Pemasukan');
+  const [category, setCategory] = useState('Donasi & Hibah');
+  const [description, setDescription] = useState('');
+  const [amount, setAmount] = useState('');
+  const [referenceCode, setReferenceCode] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitId || !description.trim() || !Number(amount)) return;
+    await onSubmit({
+      unitId,
+      date,
+      type,
+      category: category.trim() || 'Operasional',
+      description: description.trim(),
+      amount: Math.max(0, Number(amount)),
+      referenceCode: referenceCode.trim(),
+    });
+  };
+
+  return (
+    <ModalShell
+      title="Catat Transaksi Keuangan Unit"
+      subtitle="Pembukuan pemasukan dan pengeluaran tercatat per unit untuk laporan konsolidasi."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Unit Terkait</label>
+            <select
+              value={unitId}
+              onChange={(e) => setUnitId(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {units.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.code} — {u.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Jenis Transaksi</label>
+            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+              {(['Pemasukan', 'Pengeluaran'] as TransactionType[]).map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => {
+                    setType(item);
+                    setCategory(item === 'Pemasukan' ? 'Donasi & Hibah' : 'Operasional Unit');
+                  }}
+                  className={`py-1.5 text-xs font-medium rounded-md transition-colors ${
+                    type === item
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Nominal (Rp)</label>
+            <input
+              type="number"
+              min={1000}
+              step={1000}
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="5000000"
+              className={`${inputCls} font-mono tabular-nums`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Tanggal Transaksi</label>
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Pos / Kategori Anggaran</label>
+            <input
+              type="text"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder="Contoh: Donasi Tetap, Pengadaan Obat"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>No. Referensi (Opsional)</label>
+            <input
+              type="text"
+              value={referenceCode}
+              onChange={(e) => setReferenceCode(e.target.value)}
+              placeholder="Otomatis jika dikosongkan"
+              className={`${inputCls} font-mono`}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Uraian Transaksi</label>
+          <input
+            type="text"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Contoh: Penerimaan donasi program beasiswa semester genap"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Mencatat...' : 'Catat Transaksi'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function MemberModal({
+  units,
+  teachers,
+  existingMembers = [],
+  initialMember,
+  defaultUnitId,
+  defaultTeacherId,
+  defaultStructureLevel,
+  allowYayasanOption = true,
+  canManageLeadership = true,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  units: FoundationUnit[];
+  teachers: TeacherRecord[];
+  existingMembers?: UnitMember[];
+  initialMember?: UnitMember | null;
+  defaultUnitId?: string;
+  defaultTeacherId?: string;
+  defaultStructureLevel?: StructureLevel;
+  allowYayasanOption?: boolean;
+  canManageLeadership?: boolean;
+  onClose: () => void;
+  onSubmit: (data: Omit<UnitMember, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const startingUnitId =
+    initialMember?.unitId || defaultUnitId || (allowYayasanOption ? 'YAYASAN' : units[0]?.id || '');
+  const allowedUnitLevels = canManageLeadership
+    ? UNIT_LEADERSHIP_LEVELS
+    : UNIT_TEACHER_STRUCTURE_LEVELS;
+
+  const initialLevelCandidate =
+    initialMember?.structureLevel === 'Wakil / Sekretaris'
+      ? 'Pengurus Unit'
+      : initialMember?.structureLevel ||
+        defaultStructureLevel ||
+        (startingUnitId === 'YAYASAN' ? 'Pengurus Harian' : 'Koordinator / Bidang');
+
+  const startingLevel: StructureLevel =
+    startingUnitId === 'YAYASAN'
+      ? YAYASAN_STRUCTURE_LEVELS.includes(initialLevelCandidate)
+        ? initialLevelCandidate
+        : 'Pengurus Harian'
+      : allowedUnitLevels.includes(initialLevelCandidate)
+        ? initialLevelCandidate
+        : 'Koordinator / Bidang';
+
+  const unitTeachers = teachers.filter((t) => t.unitId === startingUnitId);
+  const initialMatchedTeacher =
+    initialMember?.teacherId ||
+    defaultTeacherId ||
+    (!canManageLeadership && startingUnitId !== 'YAYASAN' ? unitTeachers[0]?.id || '' : '');
+
+  const startingTeacherObj = teachers.find((t) => t.id === initialMatchedTeacher);
+
+  const [unitId, setUnitId] = useState(startingUnitId);
+  const [teacherId, setTeacherId] = useState(initialMatchedTeacher);
+  const [structureLevel, setStructureLevel] = useState<StructureLevel>(startingLevel);
+  const [fullName, setFullName] = useState(
+    initialMember?.fullName ?? startingTeacherObj?.fullName ?? ''
+  );
+  const [role, setRole] = useState(initialMember?.role ?? '');
+  const [division, setDivision] = useState(initialMember?.division ?? '');
+  const [officialIdNumber, setOfficialIdNumber] = useState(initialMember?.officialIdNumber ?? '');
+  const [termPeriod, setTermPeriod] = useState(initialMember?.termPeriod ?? '2024–2029');
+  const [email, setEmail] = useState(initialMember?.email ?? startingTeacherObj?.email ?? '');
+  const [phone, setPhone] = useState(initialMember?.phone ?? startingTeacherObj?.phone ?? '');
+  const [joinedYear, setJoinedYear] = useState(
+    String(initialMember?.joinedYear ?? startingTeacherObj?.joinedYear ?? new Date().getFullYear())
+  );
+  const [formError, setFormError] = useState('');
+
+  const availableLevels =
+    unitId === 'YAYASAN'
+      ? YAYASAN_STRUCTURE_LEVELS
+      : canManageLeadership
+        ? UNIT_LEADERSHIP_LEVELS
+        : UNIT_TEACHER_STRUCTURE_LEVELS;
+
+  const currentUnitTeachers = teachers.filter((t) => t.unitId === unitId);
+  const selectedTeacher = currentUnitTeachers.find((t) => t.id === teacherId) || null;
+  const selectedTeacherExistingRoles = selectedTeacher
+    ? existingMembers.filter(
+        (m) =>
+          m.unitId === unitId &&
+          m.id !== initialMember?.id &&
+          (m.teacherId === selectedTeacher.id ||
+            m.fullName.trim().toLowerCase() === selectedTeacher.fullName.trim().toLowerCase())
+      )
+    : [];
+
+  const handleUnitChange = (nextUnitId: string) => {
+    setUnitId(nextUnitId);
+    setFormError('');
+    const nextLevels =
+      nextUnitId === 'YAYASAN'
+        ? YAYASAN_STRUCTURE_LEVELS
+        : canManageLeadership
+          ? UNIT_LEADERSHIP_LEVELS
+          : UNIT_TEACHER_STRUCTURE_LEVELS;
+    if (!nextLevels.includes(structureLevel)) {
+      setStructureLevel(nextUnitId === 'YAYASAN' ? 'Pengurus Harian' : 'Koordinator / Bidang');
+    }
+    const nextUnitTeachers = teachers.filter((t) => t.unitId === nextUnitId);
+    if (!canManageLeadership && nextUnitId !== 'YAYASAN') {
+      const firstTeacher = nextUnitTeachers[0];
+      setTeacherId(firstTeacher?.id || '');
+      setFullName(firstTeacher?.fullName || '');
+      setEmail(firstTeacher?.email || '');
+      setPhone(firstTeacher?.phone || '');
+    } else {
+      setTeacherId('');
+    }
+  };
+
+  const handleTeacherSelect = (nextTeacherId: string) => {
+    setTeacherId(nextTeacherId);
+    setFormError('');
+    const found = currentUnitTeachers.find((t) => t.id === nextTeacherId);
+    if (found) {
+      setFullName(found.fullName);
+      setEmail(found.email || '');
+      setPhone(found.phone || '');
+      setJoinedYear(String(found.joinedYear));
+      if (!division.trim()) {
+        setDivision(found.subject);
+      }
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    if (!canManageLeadership && unitId !== 'YAYASAN' && !teacherId) {
+      setFormError('Pilih guru yang terdaftar pada unit ini untuk menyusun struktur atau menambah jabatan.');
+      return;
+    }
+    const finalName = selectedTeacher?.fullName || fullName.trim();
+    if (!finalName || !role.trim()) {
+      setFormError('Nama personel/guru dan jabatan struktural wajib diisi.');
+      return;
+    }
+    await onSubmit({
+      unitId,
+      teacherId: teacherId || undefined,
+      structureLevel,
+      fullName: finalName,
+      role: role.trim(),
+      division: division.trim() || (unitId === 'YAYASAN' ? 'Pengurus Pusat' : 'Pelaksana Unit'),
+      officialIdNumber: officialIdNumber.trim(),
+      termPeriod: termPeriod.trim(),
+      email: email.trim(),
+      phone: phone.trim(),
+      joinedYear: Number(joinedYear) || new Date().getFullYear(),
+    });
+  };
+
+  return (
+    <ModalShell
+      title={
+        initialMember
+          ? 'Ubah Jabatan / Struktur'
+          : !canManageLeadership
+            ? 'Tambah Jabatan Struktur dari Data Guru'
+            : 'Tambah Pejabat / Pengurus'
+      }
+      subtitle={
+        !canManageLeadership
+          ? 'Susun struktur atau berikan jabatan tambahan kepada guru yang berada di unit Anda (kecuali Kepala & Pengurus Unit).'
+          : 'Tetapkan pejabat yayasan pusat, Kepala Unit, Pengurus Unit, atau struktur pelaksana unit.'
+      }
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {formError && (
+          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-lg">
+            {formError}
+          </p>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Penempatan Struktur</label>
+            <select
+              value={unitId}
+              onChange={(e) => handleUnitChange(e.target.value)}
+              className={inputCls}
+            >
+              {allowYayasanOption && (
+                <option value="YAYASAN">Struktur Pusat Yayasan</option>
+              )}
+              {units.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.code} — {u.name} ({u.category})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Tingkat Struktur</label>
+            <select
+              value={structureLevel}
+              onChange={(e) => setStructureLevel(e.target.value as StructureLevel)}
+              className={inputCls}
+            >
+              {availableLevels.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {lvl}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {unitId !== 'YAYASAN' && (
+          <div>
+            <label className={labelCls}>
+              {canManageLeadership
+                ? 'Pilih dari Data Guru Unit (Opsional)'
+                : 'Pilih Guru dari Data Unit (Wajib)'}
+            </label>
+            {currentUnitTeachers.length === 0 && !canManageLeadership ? (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+                Belum ada data guru terdaftar pada unit ini. Tambahkan guru terlebih dahulu di menu
+                Data Guru.
+              </div>
+            ) : (
+              <select
+                value={teacherId}
+                onChange={(e) => handleTeacherSelect(e.target.value)}
+                className={inputCls}
+                required={!canManageLeadership}
+              >
+                {canManageLeadership && (
+                  <option value="">— Input Manual (Di Luar Daftar Guru / Kepala Unit) —</option>
+                )}
+                {!canManageLeadership && currentUnitTeachers.length > 0 && (
+                  <option value="">Pilih guru di unit ini...</option>
+                )}
+                {currentUnitTeachers.map((t) => {
+                  const roleCount = existingMembers.filter(
+                    (m) =>
+                      m.unitId === unitId &&
+                      (m.teacherId === t.id ||
+                        m.fullName.trim().toLowerCase() === t.fullName.trim().toLowerCase())
+                  ).length;
+                  return (
+                    <option key={t.id} value={t.id}>
+                      {t.fullName} — {t.subject} ({roleCount} jabatan)
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+            {selectedTeacherExistingRoles.length > 0 && (
+              <p className="text-[11px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 mt-2">
+                Jabatan saat ini:{' '}
+                <span className="font-medium">
+                  {selectedTeacherExistingRoles.map((r) => r.role).join(', ')}
+                </span>
+                . Anda dapat menambahkan jabatan lain untuk guru ini.
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Nama Lengkap &amp; Gelar</label>
+            <input
+              type="text"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Contoh: Dr. Nabila Putri, M.Pd."
+              readOnly={!canManageLeadership && Boolean(selectedTeacher)}
+              className={`${inputCls} ${
+                !canManageLeadership && selectedTeacher ? 'bg-slate-50 text-slate-700' : ''
+              }`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Jabatan Struktural / Tugas Tambahan</label>
+            <input
+              type="text"
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              placeholder={
+                unitId === 'YAYASAN'
+                  ? 'Contoh: Sekretaris Umum / Ketua Pembina'
+                  : structureLevel === 'Kepala Unit'
+                    ? 'Contoh: Kepala SD Islam / MI'
+                    : structureLevel === 'Pengurus Unit'
+                      ? 'Contoh: Sekretaris / Bendahara Unit'
+                      : 'Contoh: Wali Kelas 5A / Koordinator Tahfidz'
+              }
+              className={inputCls}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>No. SK / NIP</label>
+            <input
+              type="text"
+              value={officialIdNumber}
+              onChange={(e) => setOfficialIdNumber(e.target.value)}
+              placeholder="SK-YCN/010/2026"
+              className={`${inputCls} font-mono`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Masa Bakti</label>
+            <input
+              type="text"
+              value={termPeriod}
+              onChange={(e) => setTermPeriod(e.target.value)}
+              placeholder="2024–2029"
+              className={`${inputCls} font-mono`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Tahun Masuk</label>
+            <input
+              type="number"
+              min={1980}
+              max={2050}
+              value={joinedYear}
+              onChange={(e) => setJoinedYear(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Divisi / Bidang</label>
+          <input
+            type="text"
+            value={division}
+            onChange={(e) => setDivision(e.target.value)}
+            placeholder="Contoh: Kurikulum / Kesiswaan / Pembina Tahfidz"
+            className={inputCls}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Email</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="nama@cendekianusantara.or.id"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>No. Telepon</label>
+            <input
+              type="text"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="0812-xxxx-xxxx"
+              className={`${inputCls} font-mono`}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving || (!canManageLeadership && unitId !== 'YAYASAN' && !teacherId)}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialMember ? 'Simpan Perubahan' : 'Simpan Jabatan'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function TeacherModal({
+  units,
+  initialTeacher,
+  defaultUnitId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  units: FoundationUnit[];
+  initialTeacher?: TeacherRecord | null;
+  defaultUnitId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<TeacherRecord, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const [unitId, setUnitId] = useState(
+    initialTeacher?.unitId || defaultUnitId || units[0]?.id || ''
+  );
+  const [nip, setNip] = useState(initialTeacher?.nip ?? `GR-${new Date().getFullYear()}-01`);
+  const [fullName, setFullName] = useState(initialTeacher?.fullName ?? '');
+  const [subject, setSubject] = useState(initialTeacher?.subject ?? '');
+  const [education, setEducation] = useState(initialTeacher?.education ?? '');
+  const [email, setEmail] = useState(initialTeacher?.email ?? '');
+  const [phone, setPhone] = useState(initialTeacher?.phone ?? '');
+  const [status, setStatus] = useState<TeacherStatus>(initialTeacher?.status ?? 'Aktif');
+  const [joinedYear, setJoinedYear] = useState(
+    String(initialTeacher?.joinedYear ?? new Date().getFullYear())
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitId || !nip.trim() || !fullName.trim()) return;
+    await onSubmit({
+      unitId,
+      nip: nip.trim(),
+      fullName: fullName.trim(),
+      subject: subject.trim() || 'Guru Kelas / Mapel',
+      education: education.trim() || undefined,
+      email: email.trim(),
+      phone: phone.trim(),
+      status,
+      joinedYear: Number(joinedYear) || new Date().getFullYear(),
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialTeacher ? 'Ubah Data Guru Unit' : 'Tambah Data Guru Baru'}
+      subtitle="Daftarkan guru/ustadz di bawah unit agar dapat ditugaskan dalam struktur organisasi unit."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>NIP / Kode Guru</label>
+            <input
+              type="text"
+              value={nip}
+              onChange={(e) => setNip(e.target.value)}
+              placeholder="GR-MI-004"
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className={labelCls}>Nama Lengkap &amp; Gelar</label>
+            <input
+              type="text"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Contoh: Ustadz Ahmad Syafi'i, S.Pd.I."
+              className={inputCls}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Unit Penempatan</label>
+            <select
+              value={unitId}
+              onChange={(e) => setUnitId(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {units.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.code} — {u.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Mata Pelajaran / Bidang Ajar</label>
+            <input
+              type="text"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder="Contoh: Tahfidz & Bahasa Arab"
+              className={inputCls}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Pendidikan Terakhir</label>
+            <input
+              type="text"
+              value={education}
+              onChange={(e) => setEducation(e.target.value)}
+              placeholder="S1 PAI"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Status</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as TeacherStatus)}
+              className={inputCls}
+            >
+              <option value="Aktif">Aktif</option>
+              <option value="Cuti">Cuti</option>
+              <option value="Nonaktif">Nonaktif</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Tahun Bergabung</label>
+            <input
+              type="number"
+              min={1980}
+              max={2050}
+              value={joinedYear}
+              onChange={(e) => setJoinedYear(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Email</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="guru@cendekianusantara.or.id"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>No. Telepon</label>
+            <input
+              type="text"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="0812-xxxx-xxxx"
+              className={`${inputCls} font-mono`}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialTeacher ? 'Simpan Perubahan' : 'Simpan Data Guru'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function StudentModal({
+  units,
+  initialStudent,
+  defaultUnitId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  units: FoundationUnit[];
+  initialStudent?: StudentRecord | null;
+  defaultUnitId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<StudentRecord, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const [unitId, setUnitId] = useState(
+    initialStudent?.unitId || defaultUnitId || units[0]?.id || ''
+  );
+  const [nis, setNis] = useState(initialStudent?.nis ?? '2026-0107');
+  const [fullName, setFullName] = useState(initialStudent?.fullName ?? '');
+  const [gradeLevel, setGradeLevel] = useState(initialStudent?.gradeLevel ?? 'SD Kelas 1');
+  const [guardianName, setGuardianName] = useState(initialStudent?.guardianName ?? '');
+  const [guardianPhone, setGuardianPhone] = useState(initialStudent?.guardianPhone ?? '');
+  const [scholarshipStatus, setScholarshipStatus] = useState<ScholarshipStatus>(
+    initialStudent?.scholarshipStatus ?? 'Beasiswa Penuh'
+  );
+  const [status, setStatus] = useState<StudentStatus>(initialStudent?.status ?? 'Aktif');
+  const [enrollmentYear, setEnrollmentYear] = useState(
+    String(initialStudent?.enrollmentYear ?? new Date().getFullYear())
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitId || !nis.trim() || !fullName.trim()) return;
+    await onSubmit({
+      unitId,
+      nis: nis.trim(),
+      fullName: fullName.trim(),
+      gradeLevel: gradeLevel.trim() || 'Umum',
+      guardianName: guardianName.trim() || '-',
+      guardianPhone: guardianPhone.trim() || '-',
+      scholarshipStatus,
+      status,
+      enrollmentYear: Number(enrollmentYear) || new Date().getFullYear(),
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialStudent ? 'Ubah Data Siswa' : 'Tambah Data Siswa Baru'}
+      subtitle="Catat identitas siswa, unit pendidikan/pembinaan, data wali, dan kategori beasiswa."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>NIS</label>
+            <input
+              type="text"
+              value={nis}
+              onChange={(e) => setNis(e.target.value)}
+              placeholder="2026-0107"
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className={labelCls}>Nama Lengkap Siswa</label>
+            <input
+              type="text"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Nama lengkap sesuai akta"
+              className={inputCls}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Unit Penyelenggara</label>
+            <select
+              value={unitId}
+              onChange={(e) => setUnitId(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {units.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.code} — {u.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Jenjang / Kelas</label>
+            <input
+              type="text"
+              value={gradeLevel}
+              onChange={(e) => setGradeLevel(e.target.value)}
+              placeholder="Contoh: SD Kelas 4A, SMP Kelas 7B"
+              className={inputCls}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Nama Orang Tua / Wali</label>
+            <input
+              type="text"
+              value={guardianName}
+              onChange={(e) => setGuardianName(e.target.value)}
+              placeholder="Nama orang tua atau wali"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>No. Kontak Wali</label>
+            <input
+              type="text"
+              value={guardianPhone}
+              onChange={(e) => setGuardianPhone(e.target.value)}
+              placeholder="0812-xxxx-xxxx"
+              className={`${inputCls} font-mono`}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Kategori Biaya</label>
+            <select
+              value={scholarshipStatus}
+              onChange={(e) => setScholarshipStatus(e.target.value as ScholarshipStatus)}
+              className={inputCls}
+            >
+              <option value="Beasiswa Penuh">Beasiswa Penuh</option>
+              <option value="Subsidi Sebagian">Subsidi Sebagian</option>
+              <option value="Reguler">Reguler</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Status Siswa</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as StudentStatus)}
+              className={inputCls}
+            >
+              <option value="Aktif">Aktif</option>
+              <option value="Lulus">Lulus</option>
+              <option value="Cuti">Cuti</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Tahun Masuk</label>
+            <input
+              type="number"
+              min={2000}
+              max={2050}
+              value={enrollmentYear}
+              onChange={(e) => setEnrollmentYear(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialStudent ? 'Simpan Perubahan' : 'Simpan Siswa'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function FoundationProfileModal({
+  foundation,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  foundation: FoundationInfo;
+  onClose: () => void;
+  onSubmit: (data: Partial<FoundationInfo>) => Promise<void>;
+  saving: boolean;
+}) {
+  const [name, setName] = useState(foundation.name);
+  const [tagline, setTagline] = useState(foundation.tagline);
+  const [legalNumber, setLegalNumber] = useState(foundation.legalNumber);
+  const [chairperson, setChairperson] = useState(foundation.chairperson);
+  const [headquarters, setHeadquarters] = useState(foundation.headquarters);
+  const [email, setEmail] = useState(foundation.email);
+  const [phone, setPhone] = useState(foundation.phone);
+  const [vision, setVision] = useState(foundation.vision);
+  const [missionText, setMissionText] = useState(foundation.mission.join('\n'));
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSubmit({
+      name: name.trim(),
+      tagline: tagline.trim(),
+      legalNumber: legalNumber.trim(),
+      chairperson: chairperson.trim(),
+      headquarters: headquarters.trim(),
+      email: email.trim(),
+      phone: phone.trim(),
+      vision: vision.trim(),
+      mission: missionText
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    });
+  };
+
+  return (
+    <ModalShell
+      title="Ubah Profil & Legalitas Yayasan"
+      subtitle="Perbarui identitas lembaga induk yang membawahi seluruh unit kerja."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Nama Resmi Yayasan</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className={inputCls}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Ketua Umum</label>
+            <input
+              type="text"
+              value={chairperson}
+              onChange={(e) => setChairperson(e.target.value)}
+              className={inputCls}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Nomor Akta / SK Kemenkumham</label>
+            <input
+              type="text"
+              value={legalNumber}
+              onChange={(e) => setLegalNumber(e.target.value)}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Alamat Sekretariat Pusat</label>
+            <input
+              type="text"
+              value={headquarters}
+              onChange={(e) => setHeadquarters(e.target.value)}
+              className={inputCls}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Email Resmi</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Telepon</label>
+            <input
+              type="text"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className={inputCls}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Tagline / Ringkasan Mandat</label>
+          <textarea
+            rows={2}
+            value={tagline}
+            onChange={(e) => setTagline(e.target.value)}
+            className={inputCls}
+          />
+        </div>
+
+        <div>
+          <label className={labelCls}>Visi Yayasan</label>
+          <textarea
+            rows={2}
+            value={vision}
+            onChange={(e) => setVision(e.target.value)}
+            className={inputCls}
+          />
+        </div>
+
+        <div>
+          <label className={labelCls}>Misi Yayasan (satu poin per baris)</label>
+          <textarea
+            rows={4}
+            value={missionText}
+            onChange={(e) => setMissionText(e.target.value)}
+            className={inputCls}
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : 'Simpan Profil'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function ConfirmModal({
+  title,
+  message,
+  confirmLabel,
+  onClose,
+  onConfirm,
+  saving,
+}: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+  saving: boolean;
+}) {
+  return (
+    <ModalShell title={title} onClose={onClose}>
+      <p className="text-sm text-slate-600 leading-relaxed mb-6">{message}</p>
+      <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+        >
+          Batal
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void onConfirm()}
+          className="px-4 py-2 text-sm font-medium text-white bg-rose-700 rounded-lg hover:bg-rose-800 disabled:opacity-60 transition-colors"
+        >
+          {saving ? 'Memproses...' : confirmLabel}
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
+export function AcademicYearModal({
+  unit,
+  initialAcademicYear,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  unit: FoundationUnit;
+  initialAcademicYear?: AcademicYearRecord | null;
+  onClose: () => void;
+  onSubmit: (data: Omit<AcademicYearRecord, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const [yearLabel, setYearLabel] = useState(initialAcademicYear?.yearLabel ?? '2026/2027');
+  const [semester, setSemester] = useState<SemesterType>(initialAcademicYear?.semester ?? 'Ganjil');
+  const [curriculumFramework, setCurriculumFramework] = useState(
+    initialAcademicYear?.curriculumFramework ?? 'Kurikulum Merdeka & Kemenag Terpadu'
+  );
+  const [startDate, setStartDate] = useState(initialAcademicYear?.startDate ?? '2026-07-13');
+  const [endDate, setEndDate] = useState(initialAcademicYear?.endDate ?? '2026-12-19');
+  const [status, setStatus] = useState<AcademicYearStatus>(
+    initialAcademicYear?.status ?? 'Direncanakan'
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!yearLabel.trim()) return;
+    await onSubmit({
+      unitId: unit.id,
+      yearLabel: yearLabel.trim(),
+      semester,
+      curriculumFramework: curriculumFramework.trim() || 'Kurikulum Merdeka & Kemenag Terpadu',
+      startDate,
+      endDate,
+      status,
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialAcademicYear ? 'Ubah Tahun Ajaran' : 'Tambah Tahun Ajaran Baru'}
+      subtitle={`Pengaturan periode belajar & kurikulum acuan untuk ${unit.name}.`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tahun Ajaran</label>
+            <input
+              type="text"
+              value={yearLabel}
+              onChange={(e) => setYearLabel(e.target.value)}
+              placeholder="2026/2027"
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Semester</label>
+            <select
+              value={semester}
+              onChange={(e) => setSemester(e.target.value as SemesterType)}
+              className={inputCls}
+            >
+              <option value="Ganjil">Ganjil</option>
+              <option value="Genap">Genap</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Kerangka / Acuan Kurikulum</label>
+          <input
+            type="text"
+            value={curriculumFramework}
+            onChange={(e) => setCurriculumFramework(e.target.value)}
+            placeholder="Kurikulum Merdeka & Kemenag Terpadu"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Tanggal Mulai</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Tanggal Selesai</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Status Periode</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as AcademicYearStatus)}
+              className={inputCls}
+            >
+              <option value="Aktif">Aktif</option>
+              <option value="Direncanakan">Direncanakan</option>
+              <option value="Arsip">Arsip</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialAcademicYear ? 'Simpan Perubahan' : 'Simpan Tahun Ajaran'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function SubjectModal({
+  unit,
+  academicYears,
+  teachers,
+  initialSubject,
+  defaultAcademicYearId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  unit: FoundationUnit;
+  academicYears: AcademicYearRecord[];
+  teachers: TeacherRecord[];
+  initialSubject?: SubjectRecord | null;
+  defaultAcademicYearId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<SubjectRecord, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const activeAy = academicYears.find((ay) => ay.status === 'Aktif') || academicYears[0];
+  const [academicYearId, setAcademicYearId] = useState(
+    initialSubject?.academicYearId || defaultAcademicYearId || activeAy?.id || ''
+  );
+  const [code, setCode] = useState(initialSubject?.code ?? '');
+  const [name, setName] = useState(initialSubject?.name ?? '');
+  const [subjectGroup, setSubjectGroup] = useState<SubjectGroup>(
+    initialSubject?.subjectGroup ?? 'Pendidikan Agama & Diniyah'
+  );
+  const [gradeScope, setGradeScope] = useState(initialSubject?.gradeScope ?? 'Semua Tingkat');
+  const [weeklyHours, setWeeklyHours] = useState(String(initialSubject?.weeklyHours ?? 4));
+  const [teacherId, setTeacherId] = useState(initialSubject?.teacherId ?? teachers[0]?.id ?? '');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!academicYearId || !code.trim() || !name.trim()) return;
+    const selectedTeacher = teachers.find((t) => t.id === teacherId);
+    await onSubmit({
+      unitId: unit.id,
+      academicYearId,
+      code: code.trim().toUpperCase(),
+      name: name.trim(),
+      subjectGroup,
+      gradeScope: gradeScope.trim() || 'Semua Tingkat',
+      weeklyHours: Math.max(1, Number(weeklyHours) || 2),
+      teacherId: selectedTeacher?.id,
+      teacherName: selectedTeacher?.fullName,
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialSubject ? 'Ubah Matapelajaran' : 'Tambah Matapelajaran'}
+      subtitle={`Daftarkan matapelajaran dan guru pengampu untuk ${unit.name}.`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tahun Ajaran</label>
+            <select
+              value={academicYearId}
+              onChange={(e) => setAcademicYearId(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {academicYears.map((ay) => (
+                <option key={ay.id} value={ay.id}>
+                  {ay.yearLabel} · Semester {ay.semester}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Kode Matapelajaran</label>
+            <input
+              type="text"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="Contoh: MI-PAI-01"
+              className={`${inputCls} font-mono uppercase`}
+              required
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Nama Matapelajaran</label>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Contoh: Fiqih & Ibadah Amaliyah"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Kelompok Mapel</label>
+            <select
+              value={subjectGroup}
+              onChange={(e) => setSubjectGroup(e.target.value as SubjectGroup)}
+              className={inputCls}
+            >
+              <option value="Pendidikan Agama & Diniyah">Pendidikan Agama &amp; Diniyah</option>
+              <option value="Umum Nasional">Umum Nasional</option>
+              <option value="Muatan Lokal & Bahasa">Muatan Lokal &amp; Bahasa</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Cakupan Tingkat / Kelas</label>
+            <input
+              type="text"
+              value={gradeScope}
+              onChange={(e) => setGradeScope(e.target.value)}
+              placeholder="Contoh: Kelas 1–6"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Beban (JP/Minggu)</label>
+            <input
+              type="number"
+              min={1}
+              max={24}
+              value={weeklyHours}
+              onChange={(e) => setWeeklyHours(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+              required
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Guru Pengampu (dari Data Guru Unit)</label>
+          <select
+            value={teacherId}
+            onChange={(e) => setTeacherId(e.target.value)}
+            className={inputCls}
+          >
+            <option value="">— Belum ditentukan —</option>
+            {teachers.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.fullName} — {t.subject}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialSubject ? 'Simpan Perubahan' : 'Simpan Matapelajaran'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function ScheduleModal({
+  unit,
+  academicYears,
+  subjects,
+  teachers,
+  classGroups = [],
+  activeDays,
+  prefill,
+  initialSchedule,
+  defaultAcademicYearId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  unit: FoundationUnit;
+  academicYears: AcademicYearRecord[];
+  subjects: SubjectRecord[];
+  teachers: TeacherRecord[];
+  classGroups?: ClassGroupRecord[];
+  activeDays?: DayOfWeek[];
+  prefill?: {
+    day?: DayOfWeek;
+    startTime?: string;
+    endTime?: string;
+    className?: string;
+  };
+  initialSchedule?: ScheduleEntry | null;
+  defaultAcademicYearId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<ScheduleEntry, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const allDays: DayOfWeek[] = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
+  const enabledDays =
+    activeDays && activeDays.length > 0
+      ? activeDays
+      : unit.activeScheduleDays && unit.activeScheduleDays.length > 0
+        ? unit.activeScheduleDays
+        : (['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'] as DayOfWeek[]);
+
+  const activeAy = academicYears.find((ay) => ay.status === 'Aktif') || academicYears[0];
+  const [academicYearId, setAcademicYearId] = useState(
+    initialSchedule?.academicYearId || defaultAcademicYearId || activeAy?.id || ''
+  );
+
+  const yearSubjects = subjects.filter((s) => !academicYearId || s.academicYearId === academicYearId);
+  const yearClassGroups = classGroups.filter(
+    (cg) => !academicYearId || cg.academicYearId === academicYearId
+  );
+  const firstSubject = yearSubjects[0] || subjects[0];
+
+  const [subjectId, setSubjectId] = useState(initialSchedule?.subjectId || firstSubject?.id || '');
+  const [teacherId, setTeacherId] = useState(
+    initialSchedule?.teacherId || firstSubject?.teacherId || ''
+  );
+  const [className, setClassName] = useState(
+    initialSchedule?.className ?? prefill?.className ?? yearClassGroups[0]?.name ?? 'Kelas 5A'
+  );
+  const [day, setDay] = useState<DayOfWeek>(
+    initialSchedule?.day ?? prefill?.day ?? enabledDays[0] ?? 'Senin'
+  );
+  const [startTime, setStartTime] = useState(
+    initialSchedule?.startTime ?? prefill?.startTime ?? '07:30'
+  );
+  const [endTime, setEndTime] = useState(
+    initialSchedule?.endTime ?? prefill?.endTime ?? '09:00'
+  );
+  const [room, setRoom] = useState(initialSchedule?.room ?? yearClassGroups[0]?.room ?? 'Ruang Kelas');
+
+  const handleSubjectChange = (nextSubjectId: string) => {
+    setSubjectId(nextSubjectId);
+    const chosen = subjects.find((s) => s.id === nextSubjectId);
+    if (chosen?.teacherId) {
+      setTeacherId(chosen.teacherId);
+    }
+  };
+
+  const handleYearChange = (nextYearId: string) => {
+    setAcademicYearId(nextYearId);
+    const nextList = subjects.filter((s) => s.academicYearId === nextYearId);
+    if (nextList.length > 0 && !nextList.some((s) => s.id === subjectId)) {
+      setSubjectId(nextList[0].id);
+      if (nextList[0].teacherId) {
+        setTeacherId(nextList[0].teacherId);
+      }
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!academicYearId || !subjectId || !className.trim()) return;
+    await onSubmit({
+      unitId: unit.id,
+      academicYearId,
+      subjectId,
+      teacherId: teacherId || undefined,
+      className: className.trim(),
+      day,
+      startTime,
+      endTime,
+      room: room.trim() || 'Ruang Kelas',
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialSchedule ? 'Ubah Jadwal Pelajaran' : 'Tambah Jadwal Pelajaran'}
+      subtitle={`Atur hari, jam pelajaran, dan ruang belajar untuk ${unit.name}.`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tahun Ajaran</label>
+            <select
+              value={academicYearId}
+              onChange={(e) => handleYearChange(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {academicYears.map((ay) => (
+                <option key={ay.id} value={ay.id}>
+                  {ay.yearLabel} · Semester {ay.semester}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Kelas / Rombel</label>
+            <input
+              type="text"
+              list="schedule-class-groups"
+              value={className}
+              onChange={(e) => setClassName(e.target.value)}
+              placeholder="Contoh: Kelas 5A / Kelas VIII A"
+              className={inputCls}
+              required
+            />
+            {yearClassGroups.length > 0 && (
+              <datalist id="schedule-class-groups">
+                {yearClassGroups.map((cg) => (
+                  <option key={cg.id} value={cg.name} />
+                ))}
+              </datalist>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Matapelajaran</label>
+            <select
+              value={subjectId}
+              onChange={(e) => handleSubjectChange(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {(yearSubjects.length > 0 ? yearSubjects : subjects).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.code} — {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Guru Pengampu</label>
+            <select
+              value={teacherId}
+              onChange={(e) => setTeacherId(e.target.value)}
+              className={inputCls}
+            >
+              <option value="">— Sesuai Pengampu Mapel —</option>
+              {teachers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.fullName}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+          <div>
+            <label className={labelCls}>Hari</label>
+            <select
+              value={day}
+              onChange={(e) => setDay(e.target.value as DayOfWeek)}
+              className={inputCls}
+            >
+              {allDays.map((d) => {
+                const isEnabled = enabledDays.includes(d);
+                return (
+                  <option key={d} value={d} disabled={!isEnabled && d !== day}>
+                    {d}
+                    {!isEnabled ? ' (Nonaktif)' : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Jam Mulai</label>
+            <input
+              type="time"
+              value={startTime}
+              onChange={(e) => setStartTime(e.target.value)}
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Jam Selesai</label>
+            <input
+              type="time"
+              value={endTime}
+              onChange={(e) => setEndTime(e.target.value)}
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Ruang Belajar</label>
+            <input
+              type="text"
+              value={room}
+              onChange={(e) => setRoom(e.target.value)}
+              placeholder="Ruang 5A"
+              className={inputCls}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !subjectId}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialSchedule ? 'Simpan Perubahan' : 'Simpan Jadwal'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function ClassGroupModal({
+  unit,
+  academicYears,
+  teachers,
+  initialClassGroup,
+  defaultAcademicYearId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  unit: FoundationUnit;
+  academicYears: AcademicYearRecord[];
+  teachers: TeacherRecord[];
+  initialClassGroup?: ClassGroupRecord | null;
+  defaultAcademicYearId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<ClassGroupRecord, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const activeAy = academicYears.find((ay) => ay.status === 'Aktif') || academicYears[0];
+  const [academicYearId, setAcademicYearId] = useState(
+    initialClassGroup?.academicYearId || defaultAcademicYearId || activeAy?.id || ''
+  );
+  const [name, setName] = useState(initialClassGroup?.name ?? '');
+  const [gradeLevel, setGradeLevel] = useState(initialClassGroup?.gradeLevel ?? 'Kelas 5');
+  const [programTrack, setProgramTrack] = useState(initialClassGroup?.programTrack ?? 'Reguler');
+  const [homeroomTeacherId, setHomeroomTeacherId] = useState(
+    initialClassGroup?.homeroomTeacherId ?? teachers[0]?.id ?? ''
+  );
+  const [room, setRoom] = useState(initialClassGroup?.room ?? 'Ruang Kelas');
+  const [capacity, setCapacity] = useState(String(initialClassGroup?.capacity ?? 30));
+  const [studentCount, setStudentCount] = useState(String(initialClassGroup?.studentCount ?? 25));
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!academicYearId || !name.trim()) return;
+    const teacher = teachers.find((t) => t.id === homeroomTeacherId);
+    await onSubmit({
+      unitId: unit.id,
+      academicYearId,
+      name: name.trim(),
+      gradeLevel: gradeLevel.trim() || 'Kelas 1',
+      programTrack: programTrack.trim() || 'Reguler',
+      homeroomTeacherId: teacher?.id,
+      homeroomTeacherName: teacher?.fullName,
+      room: room.trim() || 'Ruang Kelas',
+      capacity: Math.max(1, Number(capacity) || 30),
+      studentCount: Math.max(0, Number(studentCount) || 0),
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialClassGroup ? 'Ubah Rombel & Wali Kelas' : 'Tambah Rombongan Belajar'}
+      subtitle={`Atur kelas, jurusan/program, serta wali kelas untuk ${unit.name}.`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tahun Ajaran</label>
+            <select
+              value={academicYearId}
+              onChange={(e) => setAcademicYearId(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {academicYears.map((ay) => (
+                <option key={ay.id} value={ay.id}>
+                  {ay.yearLabel} · Semester {ay.semester}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Nama Rombel / Kelas</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Contoh: Kelas 5A / Kelas XI IPA 1"
+              className={inputCls}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tingkat</label>
+            <input
+              type="text"
+              value={gradeLevel}
+              onChange={(e) => setGradeLevel(e.target.value)}
+              placeholder="Contoh: Kelas 5 / Kelas VIII / Kelas XI"
+              className={inputCls}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Program / Peminatan</label>
+            <input
+              type="text"
+              value={programTrack}
+              onChange={(e) => setProgramTrack(e.target.value)}
+              placeholder="Reguler / Tahfidz / IPA / Keagamaan"
+              className={inputCls}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Wali Kelas (dari Data Guru Unit)</label>
+          <select
+            value={homeroomTeacherId}
+            onChange={(e) => setHomeroomTeacherId(e.target.value)}
+            className={inputCls}
+          >
+            <option value="">— Belum ditentukan —</option>
+            {teachers.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.fullName} — {t.subject}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Ruang Kelas</label>
+            <input
+              type="text"
+              value={room}
+              onChange={(e) => setRoom(e.target.value)}
+              placeholder="Ruang 5A"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Jumlah Siswa</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={studentCount}
+              onChange={(e) => setStudentCount(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Kapasitas Maks.</label>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={capacity}
+              onChange={(e) => setCapacity(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialClassGroup ? 'Simpan Perubahan' : 'Simpan Rombel'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function CurriculumStandardModal({
+  unit,
+  academicYears,
+  subjects,
+  initialStandard,
+  defaultAcademicYearId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  unit: FoundationUnit;
+  academicYears: AcademicYearRecord[];
+  subjects: SubjectRecord[];
+  initialStandard?: CurriculumStandardRecord | null;
+  defaultAcademicYearId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<CurriculumStandardRecord, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const activeAy = academicYears.find((ay) => ay.status === 'Aktif') || academicYears[0];
+  const [academicYearId, setAcademicYearId] = useState(
+    initialStandard?.academicYearId || defaultAcademicYearId || activeAy?.id || ''
+  );
+  const yearSubjects = subjects.filter((s) => !academicYearId || s.academicYearId === academicYearId);
+  const [subjectId, setSubjectId] = useState(
+    initialStandard?.subjectId || yearSubjects[0]?.id || subjects[0]?.id || ''
+  );
+  const [kkmScore, setKkmScore] = useState(String(initialStandard?.kkmScore ?? 75));
+  const [formativeWeight, setFormativeWeight] = useState(
+    String(initialStandard?.formativeWeight ?? 40)
+  );
+  const [midtermWeight, setMidtermWeight] = useState(String(initialStandard?.midtermWeight ?? 25));
+  const [finalWeight, setFinalWeight] = useState(String(initialStandard?.finalWeight ?? 35));
+  const [syllabusStatus, setSyllabusStatus] = useState<SyllabusStatus>(
+    initialStandard?.syllabusStatus ?? 'Tersusun'
+  );
+  const [competencyFocus, setCompetencyFocus] = useState(
+    initialStandard?.competencyFocus ?? ''
+  );
+
+  const totalWeight =
+    (Number(formativeWeight) || 0) + (Number(midtermWeight) || 0) + (Number(finalWeight) || 0);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!academicYearId || !subjectId) return;
+    await onSubmit({
+      unitId: unit.id,
+      academicYearId,
+      subjectId,
+      kkmScore: Math.min(100, Math.max(0, Number(kkmScore) || 75)),
+      formativeWeight: Math.min(100, Math.max(0, Number(formativeWeight) || 40)),
+      midtermWeight: Math.min(100, Math.max(0, Number(midtermWeight) || 25)),
+      finalWeight: Math.min(100, Math.max(0, Number(finalWeight) || 35)),
+      competencyFocus: competencyFocus.trim(),
+      syllabusStatus,
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialStandard ? 'Ubah KKM & Silabus' : 'Tambah KKM / KKTP & Silabus'}
+      subtitle={`Standar ketuntasan belajar, bobot nilai rapor, dan capaian pembelajaran untuk ${unit.name}.`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tahun Ajaran</label>
+            <select
+              value={academicYearId}
+              onChange={(e) => setAcademicYearId(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {academicYears.map((ay) => (
+                <option key={ay.id} value={ay.id}>
+                  {ay.yearLabel} · Semester {ay.semester}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Matapelajaran</label>
+            <select
+              value={subjectId}
+              onChange={(e) => setSubjectId(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {(yearSubjects.length > 0 ? yearSubjects : subjects).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.code} — {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Nilai KKM / KKTP (0–100)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={kkmScore}
+              onChange={(e) => setKkmScore(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Status Silabus / Modul Ajar</label>
+            <select
+              value={syllabusStatus}
+              onChange={(e) => setSyllabusStatus(e.target.value as SyllabusStatus)}
+              className={inputCls}
+            >
+              <option value="Tersusun">Tersusun</option>
+              <option value="Revisi">Revisi</option>
+              <option value="Belum Tersusun">Belum Tersusun</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className={labelCls}>Bobot Formatif (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={formativeWeight}
+              onChange={(e) => setFormativeWeight(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Bobot PTS (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={midtermWeight}
+              onChange={(e) => setMidtermWeight(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Bobot PAS / PAT (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={finalWeight}
+              onChange={(e) => setFinalWeight(e.target.value)}
+              className={`${inputCls} font-mono tabular-nums`}
+            />
+          </div>
+        </div>
+        <p
+          className={`text-[11px] font-mono ${
+            totalWeight === 100 ? 'text-emerald-700' : 'text-amber-700'
+          }`}
+        >
+          Total bobot penilaian: {totalWeight}% {totalWeight === 100 ? '(Sesuai 100%)' : '(Disarankan total 100%)'}
+        </p>
+
+        <div>
+          <label className={labelCls}>Fokus Capaian Pembelajaran (ATP / Silabus Ringkas)</label>
+          <textarea
+            rows={3}
+            value={competencyFocus}
+            onChange={(e) => setCompetencyFocus(e.target.value)}
+            placeholder="Contoh: Hafalan Juz 30, praktik ibadah wajib, dan materi inti semester ganjil..."
+            className={inputCls}
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !subjectId}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialStandard ? 'Simpan Perubahan' : 'Simpan KKM & Silabus'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function CalendarEventModal({
+  unit,
+  academicYears,
+  initialEvent,
+  defaultAcademicYearId,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  unit: FoundationUnit;
+  academicYears: AcademicYearRecord[];
+  initialEvent?: AcademicCalendarEvent | null;
+  defaultAcademicYearId?: string;
+  onClose: () => void;
+  onSubmit: (data: Omit<AcademicCalendarEvent, 'id'>) => Promise<void>;
+  saving: boolean;
+}) {
+  const activeAy = academicYears.find((ay) => ay.status === 'Aktif') || academicYears[0];
+  const [academicYearId, setAcademicYearId] = useState(
+    initialEvent?.academicYearId || defaultAcademicYearId || activeAy?.id || ''
+  );
+  const [title, setTitle] = useState(initialEvent?.title ?? '');
+  const [eventType, setEventType] = useState<AcademicEventType>(
+    initialEvent?.eventType ?? 'Ujian & Asesmen'
+  );
+  const [startDate, setStartDate] = useState(
+    initialEvent?.startDate ?? new Date().toISOString().slice(0, 10)
+  );
+  const [endDate, setEndDate] = useState(
+    initialEvent?.endDate ?? new Date().toISOString().slice(0, 10)
+  );
+  const [notes, setNotes] = useState(initialEvent?.notes ?? '');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!academicYearId || !title.trim() || !startDate) return;
+    await onSubmit({
+      unitId: unit.id,
+      academicYearId,
+      title: title.trim(),
+      eventType,
+      startDate,
+      endDate: endDate || startDate,
+      notes: notes.trim() || undefined,
+    });
+  };
+
+  return (
+    <ModalShell
+      title={initialEvent ? 'Ubah Agenda Kalender Akademik' : 'Tambah Agenda Kalender Akademik'}
+      subtitle={`Jadwal kegiatan kurikulum, ujian, dan rapor untuk ${unit.name}.`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tahun Ajaran</label>
+            <select
+              value={academicYearId}
+              onChange={(e) => setAcademicYearId(e.target.value)}
+              className={inputCls}
+              required
+            >
+              {academicYears.map((ay) => (
+                <option key={ay.id} value={ay.id}>
+                  {ay.yearLabel} · Semester {ay.semester}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Kategori Agenda</label>
+            <select
+              value={eventType}
+              onChange={(e) => setEventType(e.target.value as AcademicEventType)}
+              className={inputCls}
+            >
+              <option value="KBM Efektif">KBM Efektif</option>
+              <option value="Ujian & Asesmen">Ujian &amp; Asesmen (PTS/PAS)</option>
+              <option value="Pembagian Rapor">Pembagian Rapor</option>
+              <option value="Kegiatan Diniyah">Kegiatan Diniyah / Madrasah</option>
+              <option value="Hari Libur">Hari Libur</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Nama Agenda Akademik</label>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Contoh: Penilaian Akhir Semester (PAS) Ganjil"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Tanggal Mulai</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => {
+                setStartDate(e.target.value);
+                if (!endDate || endDate < e.target.value) {
+                  setEndDate(e.target.value);
+                }
+              }}
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Tanggal Selesai</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className={`${inputCls} font-mono`}
+              required
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Keterangan / Catatan Pelaksanaan</label>
+          <textarea
+            rows={2}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Catatan teknis atau sasaran tingkat kelas..."
+            className={inputCls}
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : initialEvent ? 'Simpan Perubahan' : 'Simpan Agenda'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
