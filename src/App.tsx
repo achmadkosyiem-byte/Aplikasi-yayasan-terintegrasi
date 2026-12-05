@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   FolderKanban,
   Globe,
   GraduationCap,
@@ -24,6 +25,12 @@ import {
   AcademicCalendarPrintModal,
   AcademicCalendarPrintSheet,
 } from './components/AcademicCalendarPrint';
+import {
+  PpdbPaymentReceiptModal,
+  PpdbPaymentReceiptSheet,
+  PpdbRegistrationSlipModal,
+  PpdbRegistrationSlipSheet,
+} from './components/PpdbPrintComponents';
 import {
   AcademicYearModal,
   CalendarEventModal,
@@ -52,6 +59,9 @@ import type {
   FoundationDatabase,
   FoundationInfo,
   FoundationUnit,
+  PpdbCommitteeAssignment,
+  PpdbRegistration,
+  PpdbRegistrationStatus,
   PublicSiteData,
   ScheduleEntry,
   StructureLevel,
@@ -68,6 +78,7 @@ import { FinanceView } from './views/FinanceView';
 import { LoginView } from './views/LoginView';
 import { MembersView } from './views/MembersView';
 import { OverviewView } from './views/OverviewView';
+import { PpdbView } from './views/PpdbView';
 import { ProgramsView } from './views/ProgramsView';
 import { PublicPortalView } from './views/PublicPortalView';
 import { StructureView } from './views/StructureView';
@@ -86,6 +97,7 @@ type ActiveRoute =
   | { kind: 'structure' }
   | { kind: 'teachers' }
   | { kind: 'curriculum' }
+  | { kind: 'ppdb' }
   | { kind: 'students' }
   | { kind: 'programs' }
   | { kind: 'finance' }
@@ -175,6 +187,8 @@ export default function App() {
     academicYear: AcademicYearRecord | null;
     events: AcademicCalendarEvent[];
   } | null>(null);
+  const [printPpdbSlip, setPrintPpdbSlip] = useState<PpdbRegistration | null>(null);
+  const [printPpdbReceipt, setPrintPpdbReceipt] = useState<PpdbRegistration | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -787,6 +801,127 @@ export default function App() {
     }
   };
 
+  // PPDB Management Handlers
+  const handleSavePpdbConfig = async (
+    unitId: string,
+    payload: {
+      isOpen: boolean;
+      academicYearLabel: string;
+      periodLabel: string;
+      quota: number;
+      registrationFee: number;
+      requirementsNote: string;
+      committeeIds: string[];
+      treasurerIds: string[];
+      verifierIds: string[];
+      committeeAssignments: PpdbCommitteeAssignment[];
+    }
+  ) => {
+    try {
+      const res = await api.updatePpdbConfig(unitId, payload);
+      setDb(res.db);
+      void loadPublicSite();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan PPDB unit.');
+      throw err;
+    }
+  };
+
+  const handleUpdatePpdbStatus = async (id: string, status: PpdbRegistrationStatus) => {
+    try {
+      const res = await api.updatePpdbRegistrationStatus(id, status);
+      setDb(res.db);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memperbarui status pendaftar PPDB.');
+    }
+  };
+
+  const handleVerifyPpdbPayment = async (
+    id: string,
+    payload: {
+      unitId?: string;
+      paymentAmount: number;
+      paymentMethod: 'Tunai' | 'Transfer Bank' | 'Bebas Biaya / Beasiswa';
+      paymentDescription: string;
+      verifierMemberId?: string;
+      notes?: string;
+    }
+  ): Promise<PpdbRegistration | null> => {
+    try {
+      const res = await api.verifyPpdbPayment(id, payload);
+      setDb(res.db);
+      return res.registration;
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal memverifikasi pembayaran oleh Bendahara PPDB.'
+      );
+      return null;
+    }
+  };
+
+  const handlePrintPpdbReceipt = async (id: string): Promise<PpdbRegistration | null> => {
+    try {
+      const res = await api.printPpdbReceipt(id);
+      setDb(res.db);
+      return res.registration;
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal mencatat cetak kwitansi pembayaran PPDB.'
+      );
+      return null;
+    }
+  };
+
+  const handleVerifyPpdbTeam = async (
+    id: string,
+    payload: {
+      unitId?: string;
+      verifierMemberId?: string;
+      notes?: string;
+    }
+  ): Promise<PpdbRegistration | null> => {
+    try {
+      const res = await api.verifyPpdbTeam(id, payload);
+      setDb(res.db);
+      return res.registration;
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal menyelesaikan verifikasi Tim Verifikasi PPDB.'
+      );
+      return null;
+    }
+  };
+
+  const handleEnrollPpdbStudent = async (id: string, unitId?: string) => {
+    try {
+      const res = await api.enrollPpdbRegistration(id, unitId);
+      setDb(res.db);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal memasukkan pendaftar ke Data Siswa.'
+      );
+    }
+  };
+
+  const confirmDeletePpdbRegistration = (reg: PpdbRegistration) => {
+    setModal({
+      type: 'confirm',
+      title: `Hapus Pendaftar ${reg.fullName}?`,
+      message: `Data pendaftaran ${reg.registrationNumber} akan dihapus permanen dari daftar PPDB unit.`,
+      confirmLabel: 'Hapus Pendaftar',
+      onConfirm: async () => {
+        setSaving(true);
+        try {
+          const updated = await api.deletePpdbRegistration(reg.id);
+          setDb(updated);
+          setModal(null);
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
+  };
+
   // Surface 1: Public Website Landing Page
   if (surface === 'website') {
     if (loadingPublic || !publicSite) {
@@ -997,7 +1132,12 @@ export default function App() {
           }
         : null;
     }
-    if (route.kind === 'public' || route.kind === 'accounts' || route.kind === 'update') {
+    if (
+      route.kind === 'public' ||
+      route.kind === 'accounts' ||
+      route.kind === 'update' ||
+      route.kind === 'ppdb'
+    ) {
       return null;
     }
     return {
@@ -1018,6 +1158,8 @@ export default function App() {
         return 'Data Guru';
       case 'curriculum':
         return 'Kurikulum';
+      case 'ppdb':
+        return 'PPDB & Pendaftaran';
       case 'students':
         return 'Data Siswa';
       case 'programs':
@@ -1092,6 +1234,7 @@ export default function App() {
               { id: 'units' as const, label: 'Unit/Lembaga', icon: Building2 },
               { id: 'structure' as const, label: 'Struktur Yayasan & Unit', icon: Network },
               { id: 'teachers' as const, label: 'Data Guru', icon: UserCheck },
+              { id: 'ppdb' as const, label: 'PPDB & Pendaftaran', icon: ClipboardCheck },
               { id: 'students' as const, label: 'Data Siswa', icon: GraduationCap },
               { id: 'members' as const, label: 'Data Pejabat & Pengurus', icon: Users },
               { id: 'programs' as const, label: 'Program Lintas Unit', icon: FolderKanban },
@@ -1173,6 +1316,7 @@ export default function App() {
               ...(currentRoleUnit?.category === 'Formal'
                 ? [{ id: 'curriculum' as const, label: 'Kurikulum', icon: CalendarDays }]
                 : []),
+              { id: 'ppdb' as const, label: 'PPDB & Pendaftaran', icon: ClipboardCheck },
               { id: 'students' as const, label: 'Data Siswa', icon: GraduationCap },
               { id: 'members' as const, label: 'Data Pejabat & Pengurus', icon: Users },
               { id: 'accounts' as const, label: 'Pesan Masuk Unit', icon: ShieldCheck },
@@ -1241,7 +1385,7 @@ export default function App() {
     <>
       <div
         className={`min-h-screen flex bg-[#fbf9f4] text-slate-900 ${
-          printKaldikContext ? 'print:hidden' : ''
+          printKaldikContext || printPpdbSlip || printPpdbReceipt ? 'print:hidden' : ''
         }`}
       >
       {/* Desktop Sidebar */}
@@ -1668,9 +1812,38 @@ export default function App() {
                 />
               )}
 
+              {route.kind === 'ppdb' && (
+                <PpdbView
+                  units={scopedUnitsForRole}
+                  allUnitLabels={publicSite?.units || db.units}
+                  ppdbConfigs={db.ppdbConfigs || []}
+                  ppdbRegistrations={db.ppdbRegistrations || []}
+                  teachers={scopedTeachersForRole}
+                  members={scopedMembersForRole}
+                  isYayasanAdmin={Boolean(showFullYayasanNav)}
+                  defaultUnitId={currentRoleUnitId || scopedUnitsForRole[0]?.id}
+                  onSaveConfig={handleSavePpdbConfig}
+                  onUpdateStatus={handleUpdatePpdbStatus}
+                  onVerifyPayment={handleVerifyPpdbPayment}
+                  onPrintReceipt={handlePrintPpdbReceipt}
+                  onVerifyTeam={handleVerifyPpdbTeam}
+                  onOpenPrintSlip={(reg) => {
+                    setPrintPpdbReceipt(null);
+                    setPrintPpdbSlip(reg);
+                  }}
+                  onOpenPrintReceipt={(reg) => {
+                    setPrintPpdbSlip(null);
+                    setPrintPpdbReceipt(reg);
+                  }}
+                  onEnrollStudent={handleEnrollPpdbStudent}
+                  onDeleteRegistration={confirmDeletePpdbRegistration}
+                />
+              )}
+
               {route.kind === 'students' && (
                 <StudentsView
                   units={db.units}
+                  allUnitLabels={publicSite?.units || db.units}
                   students={db.students || []}
                   onAddStudent={() =>
                     setModal({
@@ -1984,6 +2157,27 @@ export default function App() {
           onClose={() => setPrintKaldikContext(null)}
         />
       )}
+
+      {printPpdbSlip && db && (
+        <PpdbRegistrationSlipModal
+          foundation={db.foundation}
+          data={{
+            kind: 'full',
+            registration: printPpdbSlip,
+            units: publicSite?.units || db.units,
+          }}
+          onClose={() => setPrintPpdbSlip(null)}
+        />
+      )}
+
+      {printPpdbReceipt && db && (
+        <PpdbPaymentReceiptModal
+          foundation={db.foundation}
+          registration={printPpdbReceipt}
+          units={publicSite?.units || db.units}
+          onClose={() => setPrintPpdbReceipt(null)}
+        />
+      )}
       </div>
 
       {printKaldikContext && db && (
@@ -1993,6 +2187,29 @@ export default function App() {
             unit={printKaldikContext.unit}
             academicYear={printKaldikContext.academicYear}
             events={printKaldikContext.events}
+          />
+        </div>
+      )}
+
+      {printPpdbSlip && db && (
+        <div className="hidden print:block bg-white text-slate-900">
+          <PpdbRegistrationSlipSheet
+            foundation={db.foundation}
+            data={{
+              kind: 'full',
+              registration: printPpdbSlip,
+              units: publicSite?.units || db.units,
+            }}
+          />
+        </div>
+      )}
+
+      {printPpdbReceipt && db && (
+        <div className="hidden print:block bg-white text-slate-900">
+          <PpdbPaymentReceiptSheet
+            foundation={db.foundation}
+            registration={printPpdbReceipt}
+            units={publicSite?.units || db.units}
           />
         </div>
       )}

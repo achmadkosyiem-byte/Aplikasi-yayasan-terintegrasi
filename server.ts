@@ -8,7 +8,17 @@ import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
+import {
+  getDistricts,
+  getProvinces,
+  getRegencies,
+  getVillages,
+  isValidDistrictCode,
+  isValidProvinceCode,
+  isValidRegencyCode,
+} from './server/regions.ts';
 import { initialSeedData } from './server/seed.ts';
+import { PPDB_COMMITTEE_ROLES } from './src/types/foundation.ts';
 import type {
   AcademicCalendarEvent,
   AcademicYearRecord,
@@ -21,7 +31,21 @@ import type {
   FoundationInfo,
   FoundationUnit,
   GitHubCommitSnapshot,
+  GuardianSource,
+  ParentLifeStatus,
+  ParentPersonIdentity,
+  PpdbCommitteeAssignment,
+  PpdbCommitteeMember,
+  PpdbCommitteeRole,
+  PpdbDocumentItem,
+  PpdbDocumentType,
+  PpdbDocumentUploadPayload,
+  PpdbRegistration,
+  PpdbRegistrationStatus,
+  PpdbUnitConfig,
   PublicInquiry,
+  PublicPpdbSlipSummary,
+  PublicPpdbUnitSummary,
   ScheduleEntry,
   StructureLevel,
   StudentRecord,
@@ -86,6 +110,87 @@ const DB_FILE = path.join(DATA_DIR, 'foundation-db.json');
 const AUTH_FILE = path.join(DATA_DIR, 'auth-store.json');
 const INQUIRY_FILE = path.join(DATA_DIR, 'inquiries.json');
 const UPDATE_CONFIG_FILE = path.join(DATA_DIR, 'update-config.json');
+const PPDB_UPLOAD_DIR = path.resolve(DATA_DIR, 'uploads', 'ppdb');
+
+const ALLOWED_PPDB_DOC_TYPES: PpdbDocumentType[] = [
+  'Kartu Keluarga (KK)',
+  'Akta Kelahiran',
+  'Pas Foto',
+  'Ijazah / SKL',
+];
+
+const ALLOWED_DOC_MIME_TO_EXT: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
+
+const MAX_PPDB_DOC_BYTES = 2 * 1024 * 1024;
+const MAX_PPDB_DOCS_COUNT = 4;
+
+function matchesAllowedMagicBytes(mimeType: string, buf: Buffer): boolean {
+  if (mimeType === 'application/pdf') {
+    return buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+  }
+  if (mimeType === 'image/jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function resolvePpdbUploadPath(storedName: string): string | null {
+  if (!storedName || !/^[a-zA-Z0-9._-]+$/.test(storedName)) return null;
+  const resolved = path.resolve(PPDB_UPLOAD_DIR, storedName);
+  if (!resolved.startsWith(PPDB_UPLOAD_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function deleteStoredPpdbFiles(docs?: PpdbDocumentItem[]): void {
+  if (!Array.isArray(docs)) return;
+  for (const doc of docs) {
+    if (!doc.storedName) continue;
+    const resolved = resolvePpdbUploadPath(doc.storedName);
+    if (resolved && fs.existsSync(resolved)) {
+      try {
+        fs.unlinkSync(resolved);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+}
+
+function stripDocumentStorageNames(regs: PpdbRegistration[]): PpdbRegistration[] {
+  return regs.map((reg) =>
+    Array.isArray(reg.documents)
+      ? {
+          ...reg,
+          documents: reg.documents.map(({ storedName: _omit, ...rest }) => rest),
+        }
+      : reg
+  );
+}
 
 interface StoredUpdateConfig {
   repoUrl: string;
@@ -222,6 +327,139 @@ function ensureDb(): FoundationDatabase {
     if (!Array.isArray(parsed.calendarEvents)) {
       parsed.calendarEvents = structuredClone(initialSeedData.calendarEvents);
       mutated = true;
+    }
+    if (!Array.isArray(parsed.ppdbConfigs)) {
+      parsed.ppdbConfigs = structuredClone(initialSeedData.ppdbConfigs);
+      mutated = true;
+    } else {
+      const existingConfigIds = new Set(parsed.ppdbConfigs.map((c) => c.unitId));
+      parsed.ppdbConfigs = parsed.ppdbConfigs.map((cfg) => {
+        const seedCfg = initialSeedData.ppdbConfigs.find((c) => c.unitId === cfg.unitId);
+        let next = cfg;
+        if (
+          !Array.isArray(cfg.treasurerIds) ||
+          !Array.isArray(cfg.verifierIds) ||
+          !Array.isArray(cfg.committeeAssignments)
+        ) {
+          mutated = true;
+          const nextTreasurerIds = Array.isArray(cfg.treasurerIds)
+            ? cfg.treasurerIds
+            : seedCfg?.treasurerIds || (cfg.committeeIds?.[0] ? [cfg.committeeIds[0]] : []);
+          const nextVerifierIds = Array.isArray(cfg.verifierIds)
+            ? cfg.verifierIds
+            : seedCfg?.verifierIds || cfg.committeeIds || [];
+          const nextAssignments = Array.isArray(cfg.committeeAssignments)
+            ? cfg.committeeAssignments
+            : seedCfg?.committeeAssignments &&
+                (!Array.isArray(cfg.committeeIds) || cfg.committeeIds.length <= 3)
+              ? structuredClone(seedCfg.committeeAssignments)
+              : deriveAssignmentsFromLegacy(
+                  cfg.committeeIds || [],
+                  nextTreasurerIds,
+                  nextVerifierIds
+                );
+          const synced = syncCommitteeFieldsFromAssignments(nextAssignments);
+          next = {
+            ...next,
+            registrationFee:
+              typeof cfg.registrationFee === 'number'
+                ? cfg.registrationFee
+                : seedCfg?.registrationFee ?? 150000,
+            committeeIds: synced.committeeIds.length > 0 ? synced.committeeIds : cfg.committeeIds || [],
+            treasurerIds:
+              synced.treasurerIds.length > 0 ? synced.treasurerIds : nextTreasurerIds,
+            verifierIds:
+              synced.verifierIds.length > 0 ? synced.verifierIds : nextVerifierIds,
+            committeeAssignments: nextAssignments,
+          };
+        }
+        return next;
+      });
+      for (const unit of parsed.units) {
+        if (!existingConfigIds.has(unit.id)) {
+          mutated = true;
+          const seedCfg = initialSeedData.ppdbConfigs.find((c) => c.unitId === unit.id);
+          parsed.ppdbConfigs.push(
+            seedCfg
+              ? structuredClone(seedCfg)
+              : {
+                  unitId: unit.id,
+                  isOpen: false,
+                  academicYearLabel: '2026/2027',
+                  periodLabel: 'Gelombang 1',
+                  quota: 50,
+                  registrationFee: 150000,
+                  requirementsNote: '',
+                  committeeIds: [],
+                  treasurerIds: [],
+                  verifierIds: [],
+                  committeeAssignments: [],
+                }
+          );
+        }
+      }
+    }
+    if (!Array.isArray(parsed.ppdbRegistrations)) {
+      parsed.ppdbRegistrations = structuredClone(initialSeedData.ppdbRegistrations);
+      mutated = true;
+    } else {
+      parsed.ppdbRegistrations = parsed.ppdbRegistrations.map((reg) => {
+        let next = reg;
+        if (!Array.isArray(reg.unitIds) || reg.unitIds.length === 0) {
+          mutated = true;
+          next = {
+            ...next,
+            unitIds: [reg.unitId],
+            enrolledUnitIds: Array.isArray(reg.enrolledUnitIds)
+              ? reg.enrolledUnitIds
+              : reg.enrolledStudentId
+                ? [reg.unitId]
+                : [],
+          };
+        }
+        if (
+          (next.status === 'Terverifikasi' || next.status === 'Diterima') &&
+          (!next.treasurerVerification?.verified || !next.teamVerification?.verified)
+        ) {
+          mutated = true;
+          const cfg = parsed.ppdbConfigs.find((c) => c.unitId === next.unitId);
+          next = {
+            ...next,
+            treasurerVerification: next.treasurerVerification?.verified
+              ? next.treasurerVerification
+              : {
+                  verified: true,
+                  receiptNumber: `KWT-PPDB-${new Date().getFullYear()}-0001`,
+                  paymentAmount: cfg?.registrationFee ?? 250000,
+                  paymentMethod: 'Transfer Bank',
+                  paymentDescription: 'Biaya Pendaftaran PPDB',
+                  verifiedAt: next.createdAt,
+                  verifiedBy: 'Bendahara PPDB Unit',
+                  unitId: next.unitId,
+                  receiptPrintedAt: next.createdAt,
+                  receiptPrintedBy: 'Bendahara PPDB Unit',
+                },
+            teamVerification: next.teamVerification?.verified
+              ? next.teamVerification
+              : {
+                  verified: true,
+                  verifiedAt: next.createdAt,
+                  verifiedBy: 'Tim Verifikasi PPDB Unit',
+                  unitId: next.unitId,
+                },
+          };
+        }
+        return next;
+      });
+    }
+    if (Array.isArray(parsed.students)) {
+      parsed.students = parsed.students.map((stu) => {
+        if (!Array.isArray(stu.unitIds) || stu.unitIds.length === 0) {
+          mutated = true;
+          return { ...stu, unitIds: [stu.unitId] };
+        }
+        return stu;
+      });
     }
     parsed.units = parsed.units.map((u) => {
       if (u.category === 'Formal' && (!Array.isArray(u.activeScheduleDays) || u.activeScheduleDays.length === 0)) {
@@ -696,8 +934,12 @@ function canAccessUnit(user: AuthUser, unitId: string): boolean {
 }
 
 function sanitizeDbForUser(db: FoundationDatabase, user: AuthUser): FoundationDatabase {
+  const safeRegistrations = stripDocumentStorageNames(db.ppdbRegistrations || []);
   if (user.role === 'PENGURUS_YAYASAN') {
-    return db;
+    return {
+      ...db,
+      ppdbRegistrations: safeRegistrations,
+    };
   }
   const allowedUnits = getUserUnitIds(user);
   return {
@@ -707,7 +949,10 @@ function sanitizeDbForUser(db: FoundationDatabase, user: AuthUser): FoundationDa
     transactions: db.transactions.filter((t) => allowedUnits.includes(t.unitId)),
     members: db.members.filter((m) => allowedUnits.includes(m.unitId)),
     teachers: db.teachers.filter((t) => allowedUnits.includes(t.unitId)),
-    students: db.students.filter((s) => allowedUnits.includes(s.unitId)),
+    students: db.students.filter((s) => {
+      const list = Array.isArray(s.unitIds) && s.unitIds.length > 0 ? s.unitIds : [s.unitId];
+      return list.some((uid) => allowedUnits.includes(uid));
+    }),
     academicYears: (db.academicYears || []).filter((ay) => allowedUnits.includes(ay.unitId)),
     subjects: (db.subjects || []).filter((sub) => allowedUnits.includes(sub.unitId)),
     schedules: (db.schedules || []).filter((sch) => allowedUnits.includes(sch.unitId)),
@@ -716,21 +961,312 @@ function sanitizeDbForUser(db: FoundationDatabase, user: AuthUser): FoundationDa
       allowedUnits.includes(std.unitId)
     ),
     calendarEvents: (db.calendarEvents || []).filter((ev) => allowedUnits.includes(ev.unitId)),
+    ppdbConfigs: (db.ppdbConfigs || []).filter((cfg) => allowedUnits.includes(cfg.unitId)),
+    ppdbRegistrations: safeRegistrations.filter((reg) => {
+      const list =
+        Array.isArray(reg.unitIds) && reg.unitIds.length > 0 ? reg.unitIds : [reg.unitId];
+      return list.some((uid) => allowedUnits.includes(uid));
+    }),
+  };
+}
+
+function getRecordUnitIds(item: { unitId: string; unitIds?: string[] }): string[] {
+  const list = Array.isArray(item.unitIds) && item.unitIds.length > 0 ? item.unitIds : [item.unitId];
+  return Array.from(new Set(list.filter(Boolean)));
+}
+
+function canAccessAnyUnit(user: AuthUser, unitIds: string[]): boolean {
+  if (user.role === 'PENGURUS_YAYASAN') return true;
+  return unitIds.some((uid) => canAccessUnit(user, uid));
+}
+
+function deriveAssignmentsFromLegacy(
+  committeeIds: string[] = [],
+  treasurerIds: string[] = [],
+  verifierIds: string[] = []
+): PpdbCommitteeAssignment[] {
+  const assignments: PpdbCommitteeAssignment[] = [];
+  const seen = new Set<string>();
+  const pushRole = (memberId: string, role: PpdbCommitteeRole) => {
+    const cleanId = String(memberId || '').trim();
+    if (!cleanId) return;
+    const key = `${cleanId}::${role}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    assignments.push({ memberId: cleanId, role });
+  };
+  for (const id of treasurerIds) pushRole(id, 'Bendahara');
+  for (const id of verifierIds) pushRole(id, 'Verifikator');
+  const assignedIds = new Set(assignments.map((a) => a.memberId));
+  for (const id of committeeIds) {
+    const cleanId = String(id || '').trim();
+    if (cleanId && !assignedIds.has(cleanId)) {
+      pushRole(cleanId, 'Anggota');
+    }
+  }
+  return assignments;
+}
+
+function syncCommitteeFieldsFromAssignments(assignments: PpdbCommitteeAssignment[]): {
+  committeeIds: string[];
+  treasurerIds: string[];
+  verifierIds: string[];
+} {
+  const committeeSet = new Set<string>();
+  const treasurerSet = new Set<string>();
+  const verifierSet = new Set<string>();
+  for (const item of assignments) {
+    committeeSet.add(item.memberId);
+    if (item.role === 'Bendahara') treasurerSet.add(item.memberId);
+    if (item.role === 'Verifikator') verifierSet.add(item.memberId);
+  }
+  return {
+    committeeIds: Array.from(committeeSet),
+    treasurerIds: Array.from(treasurerSet),
+    verifierIds: Array.from(verifierSet),
+  };
+}
+
+function resolveUnitCommitteeMembers(
+  db: FoundationDatabase,
+  unitId: string,
+  committeeIds: string[],
+  treasurerIds: string[] = [],
+  verifierIds: string[] = [],
+  committeeAssignments: PpdbCommitteeAssignment[] = []
+): PpdbCommitteeMember[] {
+  const unitTeachers = new Map(
+    (db.teachers || []).filter((t) => t.unitId === unitId).map((t) => [t.id, t])
+  );
+  const unitMembers = new Map(
+    (db.members || []).filter((m) => m.unitId === unitId).map((m) => [m.id, m])
+  );
+
+  const effectiveAssignments =
+    Array.isArray(committeeAssignments) && committeeAssignments.length > 0
+      ? committeeAssignments
+      : deriveAssignmentsFromLegacy(committeeIds, treasurerIds, verifierIds);
+
+  const rolesByMember = new Map<string, PpdbCommitteeRole[]>();
+  for (const item of effectiveAssignments) {
+    const list = rolesByMember.get(item.memberId) || [];
+    if (!list.includes(item.role)) {
+      list.push(item.role);
+      rolesByMember.set(item.memberId, list);
+    }
+  }
+
+  const resolved: Array<{ sortRank: number; member: PpdbCommitteeMember }> = [];
+  for (const [id, roles] of rolesByMember.entries()) {
+    const sortedRoles = [...roles].sort(
+      (a, b) => PPDB_COMMITTEE_ROLES.indexOf(a) - PPDB_COMMITTEE_ROLES.indexOf(b)
+    );
+    const sortRank = PPDB_COMMITTEE_ROLES.indexOf(sortedRoles[0] || 'Anggota');
+    const teacher = unitTeachers.get(id);
+    if (teacher) {
+      resolved.push({
+        sortRank,
+        member: {
+          id: teacher.id,
+          source: 'teacher',
+          fullName: teacher.fullName,
+          roleLabel: `Guru · ${teacher.subject}`,
+          ppdbRole: sortedRoles[0],
+          ppdbRoles: sortedRoles,
+        },
+      });
+      continue;
+    }
+    const member = unitMembers.get(id);
+    if (member) {
+      resolved.push({
+        sortRank,
+        member: {
+          id: member.id,
+          source: 'member',
+          fullName: member.fullName,
+          roleLabel: member.role,
+          ppdbRole: sortedRoles[0],
+          ppdbRoles: sortedRoles,
+        },
+      });
+    }
+  }
+
+  resolved.sort((a, b) => a.sortRank - b.sortRank);
+  return resolved.map((r) => r.member);
+}
+
+function getEffectivePpdbConfig(db: FoundationDatabase, unitId: string): PpdbUnitConfig {
+  const existing = (db.ppdbConfigs || []).find((c) => c.unitId === unitId);
+  if (existing) {
+    const assignments = Array.isArray(existing.committeeAssignments)
+      ? existing.committeeAssignments
+      : deriveAssignmentsFromLegacy(
+          existing.committeeIds || [],
+          existing.treasurerIds || [],
+          existing.verifierIds || []
+        );
+    return {
+      ...existing,
+      registrationFee: typeof existing.registrationFee === 'number' ? existing.registrationFee : 150000,
+      treasurerIds: Array.isArray(existing.treasurerIds) ? existing.treasurerIds : [],
+      verifierIds: Array.isArray(existing.verifierIds) ? existing.verifierIds : [],
+      committeeAssignments: assignments,
+    };
+  }
+  return {
+    unitId,
+    isOpen: false,
+    academicYearLabel: '2026/2027',
+    periodLabel: 'Belum Dibuka',
+    quota: 50,
+    registrationFee: 150000,
+    requirementsNote: '',
+    committeeIds: [],
+    treasurerIds: [],
+    verifierIds: [],
+    committeeAssignments: [],
+  };
+}
+
+function validateParentIdentityInput(
+  raw: unknown,
+  label: string
+): { ok: true; data: ParentPersonIdentity } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: `Data identitas ${label} wajib dilengkapi.` };
+  }
+  const obj = raw as Partial<ParentPersonIdentity>;
+  const fullName = String(obj.fullName || '').trim();
+  const birthPlace = String(obj.birthPlace || '').trim();
+  const birthDate = String(obj.birthDate || '').trim();
+  const nik = String(obj.nik || '').replace(/\s+/g, '').trim();
+  const lifeStatus: ParentLifeStatus =
+    obj.lifeStatus === 'Sudah Meninggal' ? 'Sudah Meninggal' : 'Masih Hidup';
+  const occupationRaw = String(obj.occupation || '').trim();
+  const monthlyIncomeRaw = String(obj.monthlyIncome || '').trim();
+
+  if (!fullName || !birthPlace || !birthDate) {
+    return {
+      ok: false,
+      error: `Nama, tempat lahir, dan tanggal lahir ${label} wajib diisi.`,
+    };
+  }
+  if (fullName.length > 120 || birthPlace.length > 100 || occupationRaw.length > 120 || monthlyIncomeRaw.length > 100) {
+    return { ok: false, error: `Panjang isian data ${label} melebihi batas.` };
+  }
+
+  if (lifeStatus === 'Masih Hidup') {
+    if (!/^\d{16}$/.test(nik)) {
+      return {
+        ok: false,
+        error: `NIK ${label} wajib diisi berupa 16 digit angka sesuai KTP/KK.`,
+      };
+    }
+    if (!occupationRaw || !monthlyIncomeRaw) {
+      return {
+        ok: false,
+        error: `Pekerjaan dan penghasilan ${label} wajib diisi.`,
+      };
+    }
+  } else if (nik && !/^\d{16}$/.test(nik)) {
+    return {
+      ok: false,
+      error: `NIK ${label} harus berupa 16 digit angka jika diisi.`,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      fullName,
+      birthPlace,
+      birthDate,
+      nik,
+      lifeStatus,
+      occupation: lifeStatus === 'Sudah Meninggal' ? occupationRaw || '-' : occupationRaw,
+      monthlyIncome:
+        lifeStatus === 'Sudah Meninggal'
+          ? monthlyIncomeRaw || 'Tidak Berpenghasilan'
+          : monthlyIncomeRaw,
+    },
   };
 }
 
 async function startServer() {
   const app = express();
+  app.use('/api/public/ppdb', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '2mb' }));
+
+  // ==========================================
+  // INDONESIAN ADMINISTRATIVE REGIONS ROUTES
+  // ==========================================
+  app.get('/api/regions/provinces', async (_req, res) => {
+    const items = await getProvinces();
+    res.json(items);
+  });
+
+  app.get('/api/regions/regencies/:provinceCode', async (req, res) => {
+    const provinceCode = String(req.params.provinceCode || '').trim();
+    if (!isValidProvinceCode(provinceCode)) {
+      res.status(400).json({ error: 'Kode provinsi tidak valid.' });
+      return;
+    }
+    const items = await getRegencies(provinceCode);
+    res.json(items);
+  });
+
+  app.get('/api/regions/districts/:regencyCode', async (req, res) => {
+    const regencyCode = String(req.params.regencyCode || '').trim();
+    if (!isValidRegencyCode(regencyCode)) {
+      res.status(400).json({ error: 'Kode kabupaten/kota tidak valid.' });
+      return;
+    }
+    const items = await getDistricts(regencyCode);
+    res.json(items);
+  });
+
+  app.get('/api/regions/villages/:districtCode', async (req, res) => {
+    const districtCode = String(req.params.districtCode || '').trim();
+    if (!isValidDistrictCode(districtCode)) {
+      res.status(400).json({ error: 'Kode kecamatan tidak valid.' });
+      return;
+    }
+    const items = await getVillages(districtCode);
+    res.json(items);
+  });
 
   // ==========================================
   // PUBLIC WEBSITE ENDPOINTS
   // ==========================================
   app.get('/api/public', (_req, res) => {
     const db = ensureDb();
+    const visibleUnits = db.units.filter((u) => u.status !== 'Nonaktif');
+    const ppdbUnits: PublicPpdbUnitSummary[] = visibleUnits.map((unit) => {
+      const cfg = getEffectivePpdbConfig(db, unit.id);
+      return {
+        unitId: unit.id,
+        isOpen: Boolean(cfg.isOpen),
+        academicYearLabel: cfg.academicYearLabel || '2026/2027',
+        periodLabel: cfg.periodLabel || '',
+        quota: Math.max(0, Number(cfg.quota) || 0),
+        registrationFee: typeof cfg.registrationFee === 'number' ? cfg.registrationFee : 150000,
+        requirementsNote: cfg.requirementsNote || '',
+        committee: resolveUnitCommitteeMembers(
+          db,
+          unit.id,
+          cfg.committeeIds || [],
+          cfg.treasurerIds || [],
+          cfg.verifierIds || [],
+          cfg.committeeAssignments || []
+        ),
+      };
+    });
+
     res.json({
       foundation: db.foundation,
-      units: db.units.filter((u) => u.status !== 'Nonaktif'),
+      units: visibleUnits,
       programs: db.programs.map((p) => ({
         id: p.id,
         unitId: p.unitId,
@@ -759,6 +1295,328 @@ async function startServer() {
           division: m.division,
           structureLevel: m.structureLevel || 'Koordinator / Bidang',
         })),
+      ppdbUnits,
+    });
+  });
+
+  app.post('/api/public/ppdb', (req, res) => {
+    const body = req.body as Partial<PpdbRegistration> & {
+      documents?: PpdbDocumentUploadPayload[];
+    };
+    const rawUnitIds = Array.isArray(body.unitIds)
+      ? body.unitIds.map((u) => String(u || '').trim()).filter(Boolean)
+      : body.unitId
+        ? [String(body.unitId).trim()]
+        : [];
+    const requestedUnitIds = Array.from(new Set(rawUnitIds));
+
+    const fullName = String(body.fullName || '').trim();
+    const gender = body.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki';
+    const birthPlace = String(body.birthPlace || '').trim();
+    const birthDate = String(body.birthDate || '').trim();
+    const previousSchool = String(body.previousSchool || '').trim();
+    const targetProgram = String(body.targetProgram || '').trim();
+    const fatherCheck = validateParentIdentityInput(body.father, 'Ayah Kandung');
+    if (!fatherCheck.ok) {
+      res.status(400).json({ error: fatherCheck.error });
+      return;
+    }
+    const motherCheck = validateParentIdentityInput(body.mother, 'Ibu Kandung');
+    if (!motherCheck.ok) {
+      res.status(400).json({ error: motherCheck.error });
+      return;
+    }
+
+    const guardianSource: GuardianSource =
+      body.guardianSource === 'SAMA_AYAH' ||
+      body.guardianSource === 'SAMA_IBU' ||
+      body.guardianSource === 'LAINNYA'
+        ? body.guardianSource
+        : 'LAINNYA';
+
+    let resolvedGuardian: ParentPersonIdentity;
+    let guardianRelation: 'Ayah' | 'Ibu' | 'Wali' = 'Wali';
+    if (guardianSource === 'SAMA_AYAH') {
+      if (fatherCheck.data.lifeStatus === 'Sudah Meninggal') {
+        res.status(400).json({
+          error:
+            'Wali tidak dapat disamakan dengan Ayah karena status Ayah sudah meninggal. Silakan pilih Ibu atau isi identitas Wali secara manual.',
+        });
+        return;
+      }
+      resolvedGuardian = { ...fatherCheck.data };
+      guardianRelation = 'Ayah';
+    } else if (guardianSource === 'SAMA_IBU') {
+      if (motherCheck.data.lifeStatus === 'Sudah Meninggal') {
+        res.status(400).json({
+          error:
+            'Wali tidak dapat disamakan dengan Ibu karena status Ibu sudah meninggal. Silakan pilih Ayah atau isi identitas Wali secara manual.',
+        });
+        return;
+      }
+      resolvedGuardian = { ...motherCheck.data };
+      guardianRelation = 'Ibu';
+    } else {
+      const guardianCheck = validateParentIdentityInput(body.guardian, 'Wali');
+      if (!guardianCheck.ok) {
+        res.status(400).json({ error: guardianCheck.error });
+        return;
+      }
+      if (guardianCheck.data.lifeStatus === 'Sudah Meninggal') {
+        res.status(400).json({
+          error: 'Status Wali harus Masih Hidup karena berperan sebagai penanggung jawab aktif calon siswa.',
+        });
+        return;
+      }
+      resolvedGuardian = guardianCheck.data;
+      guardianRelation = 'Wali';
+    }
+
+    const guardianName = resolvedGuardian.fullName;
+    const guardianOccupation = resolvedGuardian.occupation;
+    const guardianPhone = String(body.guardianPhone || '').trim();
+
+    const provinceCode = String(body.provinceCode || '').trim();
+    const provinceName = String(body.provinceName || '').trim();
+    const regencyCode = String(body.regencyCode || '').trim();
+    const regencyName = String(body.regencyName || '').trim();
+    const districtCode = String(body.districtCode || '').trim();
+    const districtName = String(body.districtName || '').trim();
+    const villageCode = String(body.villageCode || '').trim();
+    const villageName = String(body.villageName || '').trim();
+    const addressDetail = String(body.addressDetail || '').trim();
+
+    const hasStructuredRegion =
+      Boolean(provinceName) &&
+      Boolean(regencyName) &&
+      Boolean(districtName) &&
+      Boolean(villageName) &&
+      Boolean(addressDetail);
+
+    const address = hasStructuredRegion
+      ? `${addressDetail}, Desa/Kel. ${villageName}, Kec. ${districtName}, ${regencyName}, Prov. ${provinceName}`
+      : String(body.address || '').trim();
+
+    const notes = String(body.notes || '').trim();
+
+    if (
+      requestedUnitIds.length === 0 ||
+      !fullName ||
+      !birthPlace ||
+      !birthDate ||
+      !guardianPhone ||
+      !address
+    ) {
+      res.status(400).json({
+        error:
+          'Minimal satu lembaga tujuan, identitas calon siswa/santri, data lengkap Ayah/Ibu/Wali, nomor WhatsApp/telepon, serta alamat wilayah wajib dilengkapi.',
+      });
+      return;
+    }
+
+    if (
+      (provinceCode && !isValidProvinceCode(provinceCode)) ||
+      (regencyCode && !isValidRegencyCode(regencyCode)) ||
+      (districtCode && !isValidDistrictCode(districtCode))
+    ) {
+      res.status(400).json({ error: 'Kode wilayah administratif tidak valid.' });
+      return;
+    }
+
+    if (
+      fullName.length > 120 ||
+      birthPlace.length > 100 ||
+      previousSchool.length > 150 ||
+      targetProgram.length > 200 ||
+      guardianPhone.length > 40 ||
+      addressDetail.length > 300 ||
+      address.length > 500 ||
+      notes.length > 500
+    ) {
+      res.status(400).json({ error: 'Panjang data isian melebihi batas yang diizinkan.' });
+      return;
+    }
+
+    const db = ensureDb();
+    const anyOpen = (db.ppdbConfigs || []).some((cfg) => {
+      const targetUnit = db.units.find((u) => u.id === cfg.unitId && u.status !== 'Nonaktif');
+      return Boolean(targetUnit && cfg.isOpen);
+    });
+    if (!anyOpen) {
+      res.status(400).json({
+        error:
+          'Pendaftaran siswa/santri baru (PPDB) saat ini belum dibuka oleh unit lembaga mana pun.',
+      });
+      return;
+    }
+
+    const resolvedUnits: FoundationUnit[] = [];
+    for (const uid of requestedUnitIds) {
+      const unit = db.units.find((u) => u.id === uid && u.status !== 'Nonaktif');
+      if (!unit) {
+        res.status(404).json({ error: 'Salah satu lembaga/unit tujuan yang dipilih tidak ditemukan.' });
+        return;
+      }
+      const cfg = getEffectivePpdbConfig(db, unit.id);
+      if (!cfg.isOpen) {
+        res.status(400).json({
+          error: `PPDB pada lembaga ${unit.name} saat ini sedang ditutup. Hapus centang lembaga tersebut atau pilih lembaga yang membuka PPDB.`,
+        });
+        return;
+      }
+      resolvedUnits.push(unit);
+    }
+
+    // Validate and store uploaded documents securely inside PPDB_UPLOAD_DIR
+    const rawDocuments = Array.isArray(body.documents) ? body.documents : [];
+    if (rawDocuments.length > MAX_PPDB_DOCS_COUNT) {
+      res.status(400).json({
+        error: `Maksimal ${MAX_PPDB_DOCS_COUNT} dokumen pendukung yang dapat diunggah sekaligus.`,
+      });
+      return;
+    }
+
+    const savedDocuments: PpdbDocumentItem[] = [];
+    try {
+      if (rawDocuments.length > 0 && !fs.existsSync(PPDB_UPLOAD_DIR)) {
+        fs.mkdirSync(PPDB_UPLOAD_DIR, { recursive: true });
+      }
+      for (const rawDoc of rawDocuments) {
+        const docType = rawDoc.docType;
+        if (!ALLOWED_PPDB_DOC_TYPES.includes(docType)) {
+          throw new Error('Jenis dokumen PPDB tidak dikenali.');
+        }
+        const mimeType = String(rawDoc.mimeType || '').toLowerCase().trim();
+        const ext = ALLOWED_DOC_MIME_TO_EXT[mimeType];
+        if (!ext) {
+          throw new Error(
+            `Format file untuk ${docType} harus berupa PDF, JPG, PNG, atau WEBP.`
+          );
+        }
+        const base64Clean = String(rawDoc.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+        if (!base64Clean) {
+          throw new Error(`Isi file untuk ${docType} tidak valid.`);
+        }
+        const buffer = Buffer.from(base64Clean, 'base64');
+        if (buffer.length === 0 || buffer.length > MAX_PPDB_DOC_BYTES) {
+          throw new Error(`Ukuran file ${docType} maksimal 2 MB.`);
+        }
+        if (!matchesAllowedMagicBytes(mimeType, buffer)) {
+          throw new Error(
+            `Konten file ${docType} tidak sesuai format ${ext.toUpperCase()} yang diizinkan.`
+          );
+        }
+
+        const safeDisplayName =
+          String(rawDoc.fileName || `dokumen${ext}`)
+            .replace(/[^a-zA-Z0-9._\-\s]/g, '_')
+            .trim()
+            .slice(0, 120) || `dokumen${ext}`;
+        const storedName = `${crypto.randomUUID()}${ext}`;
+        const targetPath = resolvePpdbUploadPath(storedName);
+        if (!targetPath) {
+          throw new Error('Lokasi penyimpanan dokumen tidak valid.');
+        }
+        fs.writeFileSync(targetPath, buffer);
+        savedDocuments.push({
+          id: makeId('doc'),
+          docType,
+          fileName: safeDisplayName,
+          mimeType,
+          sizeBytes: buffer.length,
+          storedName,
+          uploadedAt: new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      deleteStoredPpdbFiles(savedDocuments);
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memproses dokumen yang diunggah.',
+      });
+      return;
+    }
+
+    const primaryUnit = resolvedUnits[0];
+    const seq = (db.ppdbRegistrations || []).length + 1;
+    const yearPrefix = new Date().getFullYear();
+    const randomSuffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const registrationNumber = `PPDB-${yearPrefix}-${String(seq).padStart(4, '0')}-${randomSuffix}`;
+
+    const entry: PpdbRegistration = {
+      id: makeId('ppdb'),
+      registrationNumber,
+      unitId: primaryUnit.id,
+      unitIds: resolvedUnits.map((u) => u.id),
+      fullName,
+      gender,
+      birthPlace,
+      birthDate,
+      previousSchool: previousSchool || '-',
+      targetProgram:
+        targetProgram || resolvedUnits.map((u) => u.unitType || u.name).join(' + '),
+      father: fatherCheck.data,
+      mother: motherCheck.data,
+      guardianSource,
+      guardian: resolvedGuardian,
+      guardianName,
+      guardianRelation,
+      guardianOccupation: guardianOccupation || undefined,
+      guardianPhone,
+      provinceCode: provinceCode || undefined,
+      provinceName: provinceName || undefined,
+      regencyCode: regencyCode || undefined,
+      regencyName: regencyName || undefined,
+      districtCode: districtCode || undefined,
+      districtName: districtName || undefined,
+      villageCode: villageCode || undefined,
+      villageName: villageName || undefined,
+      addressDetail: addressDetail || undefined,
+      address,
+      notes: notes || undefined,
+      documents: savedDocuments,
+      treasurerVerification: {
+        verified: false,
+      },
+      teamVerification: {
+        verified: false,
+      },
+      status: 'Menunggu Verifikasi',
+      enrolledUnitIds: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    db.ppdbRegistrations = [entry, ...(db.ppdbRegistrations || [])];
+    saveDb(db);
+
+    const slip: PublicPpdbSlipSummary = {
+      registrationNumber: entry.registrationNumber,
+      fullName: entry.fullName,
+      gender: entry.gender,
+      birthPlace: entry.birthPlace,
+      birthDate: entry.birthDate,
+      previousSchool: entry.previousSchool,
+      targetProgram: entry.targetProgram,
+      unitNames: resolvedUnits.map((u) => u.name),
+      address: entry.address,
+      fatherName: fatherCheck.data.fullName,
+      motherName: motherCheck.data.fullName,
+      guardianName: entry.guardianName,
+      guardianRelation,
+      guardianSource,
+      guardianPhone: entry.guardianPhone,
+      documentsCount: savedDocuments.length,
+      documentNames: savedDocuments.map((d) => `${d.docType} (${d.fileName})`),
+      status: entry.status,
+      createdAt: entry.createdAt,
+    };
+
+    res.status(201).json({
+      ok: true,
+      registrationNumber: entry.registrationNumber,
+      unitName: resolvedUnits.map((u) => u.name).join(', '),
+      unitNames: resolvedUnits.map((u) => u.name),
+      status: entry.status,
+      slip,
     });
   });
 
@@ -1151,13 +2009,32 @@ async function startServer() {
     db.transactions = db.transactions.filter((t) => t.unitId !== id);
     db.members = db.members.filter((m) => m.unitId !== id);
     db.teachers = db.teachers.filter((t) => t.unitId !== id);
-    db.students = db.students.filter((s) => s.unitId !== id);
+    db.students = db.students
+      .map((s): StudentRecord | null => {
+        const remaining = getRecordUnitIds(s).filter((uid) => uid !== id);
+        if (remaining.length === 0) return null;
+        return { ...s, unitId: remaining[0], unitIds: remaining };
+      })
+      .filter((s): s is StudentRecord => s !== null);
     db.academicYears = (db.academicYears || []).filter((ay) => ay.unitId !== id);
     db.subjects = (db.subjects || []).filter((sub) => sub.unitId !== id);
     db.schedules = (db.schedules || []).filter((sch) => sch.unitId !== id);
     db.classGroups = (db.classGroups || []).filter((cg) => cg.unitId !== id);
     db.curriculumStandards = (db.curriculumStandards || []).filter((std) => std.unitId !== id);
     db.calendarEvents = (db.calendarEvents || []).filter((ev) => ev.unitId !== id);
+    db.ppdbConfigs = (db.ppdbConfigs || []).filter((cfg) => cfg.unitId !== id);
+    db.ppdbRegistrations = (db.ppdbRegistrations || [])
+      .map((reg): PpdbRegistration | null => {
+        const remaining = getRecordUnitIds(reg).filter((uid) => uid !== id);
+        if (remaining.length === 0) return null;
+        return {
+          ...reg,
+          unitId: remaining[0],
+          unitIds: remaining,
+          enrolledUnitIds: (reg.enrolledUnitIds || []).filter((uid) => uid !== id),
+        };
+      })
+      .filter((reg): reg is PpdbRegistration => reg !== null);
     saveDb(db);
     res.json(db);
   });
@@ -1558,20 +2435,33 @@ async function startServer() {
   app.post('/api/students', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.user!;
     const body = req.body as Omit<StudentRecord, 'id'>;
-    if (!body.fullName || !body.nis || !body.unitId) {
-      res.status(400).json({ error: 'NIS, nama lengkap siswa, dan unit wajib diisi.' });
+    const rawUnitIds = Array.isArray(body.unitIds) && body.unitIds.length > 0
+      ? body.unitIds
+      : body.unitId
+        ? [body.unitId]
+        : [];
+    const requestedUnitIds = Array.from(new Set(rawUnitIds.map((u) => String(u || '').trim()).filter(Boolean)));
+    if (!body.fullName || !body.nis || requestedUnitIds.length === 0) {
+      res.status(400).json({ error: 'NIS, nama lengkap siswa, dan minimal 1 unit wajib diisi.' });
       return;
     }
-    if (!canAccessUnit(user, body.unitId)) {
-      res.status(403).json({ error: 'Akses ditolak untuk menambah data siswa di unit ini.' });
+    if (!requestedUnitIds.every((uid) => canAccessUnit(user, uid))) {
+      res.status(403).json({ error: 'Akses ditolak untuk menambah data siswa di unit lain.' });
       return;
     }
     const db = ensureDb();
+    const validSet = new Set(db.units.map((u) => u.id));
+    const finalUnitIds = requestedUnitIds.filter((uid) => validSet.has(uid));
+    if (finalUnitIds.length === 0) {
+      res.status(400).json({ error: 'Unit penyelenggara yang dipilih tidak valid.' });
+      return;
+    }
     const newStudent: StudentRecord = {
       id: makeId('stu'),
       nis: String(body.nis).trim(),
       fullName: String(body.fullName).trim(),
-      unitId: body.unitId,
+      unitId: finalUnitIds[0],
+      unitIds: finalUnitIds,
       gradeLevel: String(body.gradeLevel || 'Kelas 1').trim(),
       guardianName: String(body.guardianName || '-').trim(),
       guardianPhone: String(body.guardianPhone || '-').trim(),
@@ -1593,17 +2483,36 @@ async function startServer() {
       res.status(404).json({ error: 'Data siswa tidak ditemukan.' });
       return;
     }
-    if (!canAccessUnit(user, db.students[idx].unitId)) {
+    const existing = db.students[idx];
+    const existingUnitIds = getRecordUnitIds(existing);
+    if (!canAccessAnyUnit(user, existingUnitIds)) {
       res.status(403).json({ error: 'Akses ditolak untuk mengubah data siswa unit lain.' });
       return;
     }
     const body = req.body as Partial<StudentRecord>;
+    let nextUnitIds = existingUnitIds;
+    if (Array.isArray(body.unitIds) && body.unitIds.length > 0) {
+      const validSet = new Set(db.units.map((u) => u.id));
+      const requested = Array.from(
+        new Set(body.unitIds.map((u) => String(u || '').trim()).filter((u) => validSet.has(u)))
+      );
+      if (user.role === 'PENGURUS_YAYASAN') {
+        if (requested.length > 0) nextUnitIds = requested;
+      } else {
+        const preservedOutside = existingUnitIds.filter((uid) => !canAccessUnit(user, uid));
+        const allowedRequested = requested.filter((uid) => canAccessUnit(user, uid));
+        const merged = Array.from(new Set([...preservedOutside, ...allowedRequested]));
+        if (merged.length > 0) nextUnitIds = merged;
+      }
+    } else if (body.unitId && canAccessUnit(user, body.unitId)) {
+      nextUnitIds = Array.from(new Set([body.unitId, ...existingUnitIds.filter((u) => !canAccessUnit(user, u))]));
+    }
     db.students[idx] = {
-      ...db.students[idx],
+      ...existing,
       ...body,
       id,
-      unitId:
-        body.unitId && canAccessUnit(user, body.unitId) ? body.unitId : db.students[idx].unitId,
+      unitId: nextUnitIds[0] || existing.unitId,
+      unitIds: nextUnitIds,
     };
     saveDb(db);
     res.json({ student: db.students[idx], db: sanitizeDbForUser(db, user) });
@@ -1618,7 +2527,7 @@ async function startServer() {
       res.status(404).json({ error: 'Data siswa tidak ditemukan.' });
       return;
     }
-    if (!canAccessUnit(user, existing.unitId)) {
+    if (!canAccessAnyUnit(user, getRecordUnitIds(existing))) {
       res.status(403).json({ error: 'Akses ditolak untuk menghapus data siswa unit lain.' });
       return;
     }
@@ -2284,6 +3193,628 @@ async function startServer() {
       res.json({ unit: db.units[idx], db: sanitizeDbForUser(db, user) });
     }
   );
+
+  // ==========================================
+  // PPDB MANAGEMENT ROUTES (UNIT & YAYASAN)
+  // ==========================================
+  app.put('/api/ppdb/config/:unitId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const { unitId } = req.params;
+    if (!canAccessUnit(user, unitId)) {
+      res.status(403).json({ error: 'Akses ditolak untuk mengubah pengaturan PPDB unit lain.' });
+      return;
+    }
+    const db = ensureDb();
+    const unit = db.units.find((u) => u.id === unitId);
+    if (!unit) {
+      res.status(404).json({ error: 'Unit lembaga tidak ditemukan.' });
+      return;
+    }
+
+    const body = req.body as Partial<PpdbUnitConfig>;
+    const validTeacherIds = new Set(
+      (db.teachers || []).filter((t) => t.unitId === unitId).map((t) => t.id)
+    );
+    const validMemberIds = new Set(
+      (db.members || []).filter((m) => m.unitId === unitId).map((m) => m.id)
+    );
+    const validateUnitPersonList = (rawList: unknown): string[] | null => {
+      if (!Array.isArray(rawList)) return [];
+      const cleaned: string[] = [];
+      for (const rawId of rawList) {
+        const cid = String(rawId || '').trim();
+        if (!cid || cleaned.includes(cid)) continue;
+        if (!validTeacherIds.has(cid) && !validMemberIds.has(cid)) {
+          return null;
+        }
+        cleaned.push(cid);
+      }
+      return cleaned;
+    };
+
+    const cleanedCommitteeIds = validateUnitPersonList(body.committeeIds);
+    const cleanedTreasurerIds =
+      body.treasurerIds !== undefined ? validateUnitPersonList(body.treasurerIds) : null;
+    const cleanedVerifierIds =
+      body.verifierIds !== undefined ? validateUnitPersonList(body.verifierIds) : null;
+
+    if (
+      cleanedCommitteeIds === null ||
+      (body.treasurerIds !== undefined && cleanedTreasurerIds === null) ||
+      (body.verifierIds !== undefined && cleanedVerifierIds === null)
+    ) {
+      res.status(400).json({
+        error: 'Panitia PPDB, Bendahara, dan Tim Verifikasi hanya boleh dipilih dari guru atau pengurus pada unit ini.',
+      });
+      return;
+    }
+
+    const existing = getEffectivePpdbConfig(db, unitId);
+    let finalAssignments: PpdbCommitteeAssignment[];
+    let mergedCommitteeIds: string[];
+    let finalTreasurerIds: string[];
+    let finalVerifierIds: string[];
+
+    if (Array.isArray(body.committeeAssignments)) {
+      const cleanedAssignments: PpdbCommitteeAssignment[] = [];
+      const seenPairs = new Set<string>();
+      for (const rawItem of body.committeeAssignments) {
+        if (!rawItem || typeof rawItem !== 'object') {
+          res.status(400).json({ error: 'Format susunan Panitia PPDB tidak valid.' });
+          return;
+        }
+        const memberId = String(rawItem.memberId || '').trim();
+        const role = String(rawItem.role || '').trim() as PpdbCommitteeRole;
+        if (!PPDB_COMMITTEE_ROLES.includes(role)) {
+          res.status(400).json({
+            error: `Jabatan Panitia PPDB "${role}" tidak dikenali.`,
+          });
+          return;
+        }
+        if (!validTeacherIds.has(memberId) && !validMemberIds.has(memberId)) {
+          res.status(400).json({
+            error:
+              'Seluruh personel Panitia PPDB hanya boleh dipilih dari guru atau pengurus pada unit ini.',
+          });
+          return;
+        }
+        const pairKey = `${memberId}::${role}`;
+        if (!seenPairs.has(pairKey)) {
+          seenPairs.add(pairKey);
+          cleanedAssignments.push({ memberId, role });
+        }
+      }
+      cleanedAssignments.sort(
+        (a, b) => PPDB_COMMITTEE_ROLES.indexOf(a.role) - PPDB_COMMITTEE_ROLES.indexOf(b.role)
+      );
+      finalAssignments = cleanedAssignments;
+      const synced = syncCommitteeFieldsFromAssignments(cleanedAssignments);
+      mergedCommitteeIds = synced.committeeIds;
+      finalTreasurerIds = synced.treasurerIds;
+      finalVerifierIds = synced.verifierIds;
+    } else {
+      finalTreasurerIds =
+        cleanedTreasurerIds !== null ? cleanedTreasurerIds : existing.treasurerIds || [];
+      finalVerifierIds =
+        cleanedVerifierIds !== null ? cleanedVerifierIds : existing.verifierIds || [];
+      mergedCommitteeIds = Array.from(
+        new Set([...cleanedCommitteeIds, ...finalTreasurerIds, ...finalVerifierIds])
+      );
+      finalAssignments = deriveAssignmentsFromLegacy(
+        cleanedCommitteeIds,
+        finalTreasurerIds,
+        finalVerifierIds
+      );
+    }
+
+    const nextConfig: PpdbUnitConfig = {
+      unitId,
+      isOpen: typeof body.isOpen === 'boolean' ? body.isOpen : existing.isOpen,
+      academicYearLabel:
+        body.academicYearLabel !== undefined
+          ? String(body.academicYearLabel).trim() || '2026/2027'
+          : existing.academicYearLabel,
+      periodLabel:
+        body.periodLabel !== undefined ? String(body.periodLabel).trim() : existing.periodLabel,
+      quota:
+        body.quota !== undefined ? Math.max(0, Number(body.quota) || 0) : existing.quota,
+      registrationFee:
+        body.registrationFee !== undefined
+          ? Math.max(0, Number(body.registrationFee) || 0)
+          : existing.registrationFee ?? 150000,
+      requirementsNote:
+        body.requirementsNote !== undefined
+          ? String(body.requirementsNote).trim()
+          : existing.requirementsNote,
+      committeeIds: mergedCommitteeIds,
+      treasurerIds: finalTreasurerIds,
+      verifierIds: finalVerifierIds,
+      committeeAssignments: finalAssignments,
+    };
+
+    const configs = db.ppdbConfigs || [];
+    const idx = configs.findIndex((c) => c.unitId === unitId);
+    if (idx === -1) {
+      configs.push(nextConfig);
+    } else {
+      configs[idx] = nextConfig;
+    }
+    db.ppdbConfigs = configs;
+    saveDb(db);
+    res.json({ config: nextConfig, db: sanitizeDbForUser(db, user) });
+  });
+
+  // Tahap 1 Verifikasi: Bendahara PPDB Unit memverifikasi pembayaran pendaftaran
+  app.post(
+    '/api/ppdb/registrations/:id/verify-payment',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const user = req.user!;
+      const db = ensureDb();
+      const { id } = req.params;
+      const regs = db.ppdbRegistrations || [];
+      const idx = regs.findIndex((r) => r.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Data pendaftar PPDB tidak ditemukan.' });
+        return;
+      }
+      const reg = regs[idx];
+      const regUnitIds = getRecordUnitIds(reg);
+      if (!canAccessAnyUnit(user, regUnitIds)) {
+        res.status(403).json({ error: 'Akses ditolak untuk verifikasi bendahara unit lain.' });
+        return;
+      }
+      if (reg.status === 'Ditolak') {
+        res.status(400).json({ error: 'Pendaftar berstatus Ditolak tidak dapat diverifikasi.' });
+        return;
+      }
+
+      const unitId = String(req.body?.unitId || reg.unitId).trim();
+      if (!regUnitIds.includes(unitId) || !canAccessUnit(user, unitId)) {
+        res.status(403).json({ error: 'Unit verifikasi tidak sesuai dengan pilihan pendaftar atau hak akses Anda.' });
+        return;
+      }
+
+      const paymentAmount = Math.max(0, Number(req.body?.paymentAmount ?? 0));
+      if (!Number.isFinite(paymentAmount)) {
+        res.status(400).json({ error: 'Nominal pembayaran tidak valid.' });
+        return;
+      }
+      const paymentMethodRaw = String(req.body?.paymentMethod || 'Tunai').trim();
+      const paymentMethod: 'Tunai' | 'Transfer Bank' | 'Bebas Biaya / Beasiswa' =
+        paymentMethodRaw === 'Transfer Bank' || paymentMethodRaw === 'Bebas Biaya / Beasiswa'
+          ? paymentMethodRaw
+          : 'Tunai';
+      const paymentDescription =
+        String(req.body?.paymentDescription || 'Biaya Pendaftaran & Formulir PPDB').trim().slice(0, 200);
+      const notes = String(req.body?.notes || '').trim().slice(0, 300);
+
+      let verifiedBy = String(req.body?.verifiedByName || '').trim().slice(0, 120) || user.fullName;
+      const verifierMemberId = req.body?.verifierMemberId
+        ? String(req.body.verifierMemberId).trim()
+        : '';
+      if (verifierMemberId) {
+        const matchedTeacher = (db.teachers || []).find(
+          (t) => t.unitId === unitId && t.id === verifierMemberId
+        );
+        const matchedMember = (db.members || []).find(
+          (m) => m.unitId === unitId && m.id === verifierMemberId
+        );
+        if (!matchedTeacher && !matchedMember) {
+          res.status(400).json({ error: 'Personel Bendahara PPDB tidak ditemukan di unit ini.' });
+          return;
+        }
+        verifiedBy = matchedTeacher ? matchedTeacher.fullName : matchedMember!.fullName;
+      }
+
+      const existingReceipt = reg.treasurerVerification?.receiptNumber;
+      const yearPrefix = new Date().getFullYear();
+      const seq = regs.filter((r) => r.treasurerVerification?.receiptNumber).length + 1;
+      const rand4 = crypto.randomBytes(2).toString('hex').toUpperCase();
+      const receiptNumber =
+        existingReceipt || `KWT-PPDB-${yearPrefix}-${String(seq).padStart(4, '0')}-${rand4}`;
+
+      const nextStatus: PpdbRegistrationStatus =
+        reg.status === 'Menunggu Verifikasi' ? 'Terverifikasi Bendahara' : reg.status;
+
+      regs[idx] = {
+        ...reg,
+        treasurerVerification: {
+          ...reg.treasurerVerification,
+          verified: true,
+          receiptNumber,
+          paymentAmount,
+          paymentMethod,
+          paymentDescription,
+          verifiedAt: new Date().toISOString(),
+          verifiedBy,
+          verifierMemberId: verifierMemberId || undefined,
+          unitId,
+          notes: notes || undefined,
+        },
+        status: nextStatus,
+      };
+      db.ppdbRegistrations = regs;
+      saveDb(db);
+      res.json({
+        registration: stripDocumentStorageNames([regs[idx]])[0],
+        db: sanitizeDbForUser(db, user),
+      });
+    }
+  );
+
+  // Tahap 2 Verifikasi: Cetak Kwitansi Pembayaran (wajib sudah diverifikasi Bendahara PPDB)
+  app.post(
+    '/api/ppdb/registrations/:id/print-receipt',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const user = req.user!;
+      const db = ensureDb();
+      const { id } = req.params;
+      const regs = db.ppdbRegistrations || [];
+      const idx = regs.findIndex((r) => r.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Data pendaftar PPDB tidak ditemukan.' });
+        return;
+      }
+      const reg = regs[idx];
+      if (!canAccessAnyUnit(user, getRecordUnitIds(reg))) {
+        res.status(403).json({ error: 'Akses ditolak untuk mencetak kwitansi unit lain.' });
+        return;
+      }
+      if (!reg.treasurerVerification?.verified) {
+        res.status(400).json({
+          error:
+            'Pendaftar harus diverifikasi oleh Bendahara PPDB unit terlebih dahulu sebelum mencetak kwitansi pembayaran.',
+        });
+        return;
+      }
+
+      const printedAt = reg.treasurerVerification.receiptPrintedAt || new Date().toISOString();
+      const printedBy = reg.treasurerVerification.receiptPrintedBy || user.fullName;
+      const nextStatus: PpdbRegistrationStatus =
+        reg.status === 'Menunggu Verifikasi' || reg.status === 'Terverifikasi Bendahara'
+          ? 'Kwitansi Dicetak'
+          : reg.status;
+
+      regs[idx] = {
+        ...reg,
+        treasurerVerification: {
+          ...reg.treasurerVerification,
+          receiptPrintedAt: printedAt,
+          receiptPrintedBy: printedBy,
+        },
+        status: nextStatus,
+      };
+      db.ppdbRegistrations = regs;
+      saveDb(db);
+      res.json({
+        registration: stripDocumentStorageNames([regs[idx]])[0],
+        db: sanitizeDbForUser(db, user),
+      });
+    }
+  );
+
+  // Tahap 3 Verifikasi: Verifikasi Tim Verifikasi PPDB Unit (wajib setelah kwitansi dicetak)
+  app.post(
+    '/api/ppdb/registrations/:id/verify-team',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const user = req.user!;
+      const db = ensureDb();
+      const { id } = req.params;
+      const regs = db.ppdbRegistrations || [];
+      const idx = regs.findIndex((r) => r.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Data pendaftar PPDB tidak ditemukan.' });
+        return;
+      }
+      const reg = regs[idx];
+      const regUnitIds = getRecordUnitIds(reg);
+      if (!canAccessAnyUnit(user, regUnitIds)) {
+        res.status(403).json({ error: 'Akses ditolak untuk verifikasi tim PPDB unit lain.' });
+        return;
+      }
+      if (reg.status === 'Ditolak') {
+        res.status(400).json({ error: 'Pendaftar berstatus Ditolak tidak dapat diverifikasi.' });
+        return;
+      }
+      if (!reg.treasurerVerification?.verified) {
+        res.status(400).json({
+          error: 'Pendaftar harus diverifikasi oleh Bendahara PPDB unit terlebih dahulu.',
+        });
+        return;
+      }
+      if (!reg.treasurerVerification?.receiptPrintedAt) {
+        res.status(400).json({
+          error:
+            'Kwitansi pembayaran harus dicetak terlebih dahulu sebelum diverifikasi oleh Tim Verifikasi PPDB unit.',
+        });
+        return;
+      }
+
+      const unitId = String(req.body?.unitId || reg.treasurerVerification.unitId || reg.unitId).trim();
+      if (!regUnitIds.includes(unitId) || !canAccessUnit(user, unitId)) {
+        res.status(403).json({ error: 'Unit verifikasi tidak sesuai dengan hak akses Anda.' });
+        return;
+      }
+
+      let verifiedBy = String(req.body?.verifiedByName || '').trim().slice(0, 120) || user.fullName;
+      const verifierMemberId = req.body?.verifierMemberId
+        ? String(req.body.verifierMemberId).trim()
+        : '';
+      if (verifierMemberId) {
+        const matchedTeacher = (db.teachers || []).find(
+          (t) => t.unitId === unitId && t.id === verifierMemberId
+        );
+        const matchedMember = (db.members || []).find(
+          (m) => m.unitId === unitId && m.id === verifierMemberId
+        );
+        if (!matchedTeacher && !matchedMember) {
+          res.status(400).json({ error: 'Personel Tim Verifikasi PPDB tidak ditemukan di unit ini.' });
+          return;
+        }
+        verifiedBy = matchedTeacher ? matchedTeacher.fullName : matchedMember!.fullName;
+      }
+      const notes = String(req.body?.notes || '').trim().slice(0, 300);
+
+      const nextStatus: PpdbRegistrationStatus =
+        reg.status === 'Diterima' ? 'Diterima' : 'Terverifikasi';
+
+      regs[idx] = {
+        ...reg,
+        teamVerification: {
+          verified: true,
+          verifiedAt: new Date().toISOString(),
+          verifiedBy,
+          verifierMemberId: verifierMemberId || undefined,
+          unitId,
+          notes: notes || undefined,
+        },
+        status: nextStatus,
+      };
+      db.ppdbRegistrations = regs;
+      saveDb(db);
+      res.json({
+        registration: stripDocumentStorageNames([regs[idx]])[0],
+        db: sanitizeDbForUser(db, user),
+      });
+    }
+  );
+
+  app.put('/api/ppdb/registrations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const db = ensureDb();
+    const { id } = req.params;
+    const regs = db.ppdbRegistrations || [];
+    const idx = regs.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Data pendaftar PPDB tidak ditemukan.' });
+      return;
+    }
+    const existingReg = regs[idx];
+    if (!canAccessAnyUnit(user, getRecordUnitIds(existingReg))) {
+      res.status(403).json({ error: 'Akses ditolak untuk mengubah status pendaftar unit lain.' });
+      return;
+    }
+    const allowedStatuses: PpdbRegistrationStatus[] = [
+      'Menunggu Verifikasi',
+      'Terverifikasi Bendahara',
+      'Kwitansi Dicetak',
+      'Terverifikasi',
+      'Diterima',
+      'Ditolak',
+    ];
+    const nextStatus = req.body?.status as PpdbRegistrationStatus;
+    if (!allowedStatuses.includes(nextStatus)) {
+      res.status(400).json({ error: 'Status pendaftaran tidak valid.' });
+      return;
+    }
+
+    if (
+      (nextStatus === 'Terverifikasi Bendahara' ||
+        nextStatus === 'Kwitansi Dicetak' ||
+        nextStatus === 'Terverifikasi' ||
+        nextStatus === 'Diterima') &&
+      !existingReg.treasurerVerification?.verified
+    ) {
+      res.status(400).json({
+        error: 'Pendaftar harus diverifikasi oleh Bendahara PPDB unit terlebih dahulu.',
+      });
+      return;
+    }
+    if (
+      (nextStatus === 'Kwitansi Dicetak' || nextStatus === 'Terverifikasi' || nextStatus === 'Diterima') &&
+      !existingReg.treasurerVerification?.receiptPrintedAt
+    ) {
+      res.status(400).json({
+        error: 'Kwitansi pembayaran harus dicetak terlebih dahulu sebelum status dilanjutkan.',
+      });
+      return;
+    }
+    if ((nextStatus === 'Terverifikasi' || nextStatus === 'Diterima') && !existingReg.teamVerification?.verified) {
+      res.status(400).json({
+        error: 'Pendaftar harus diverifikasi oleh Tim Verifikasi PPDB unit setelah kwitansi dicetak.',
+      });
+      return;
+    }
+
+    regs[idx] = { ...existingReg, status: nextStatus };
+    db.ppdbRegistrations = regs;
+    saveDb(db);
+    res.json({
+      registration: stripDocumentStorageNames([regs[idx]])[0],
+      db: sanitizeDbForUser(db, user),
+    });
+  });
+
+  app.post('/api/ppdb/registrations/:id/enroll', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const db = ensureDb();
+    const { id } = req.params;
+    const regs = db.ppdbRegistrations || [];
+    const idx = regs.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Data pendaftar PPDB tidak ditemukan.' });
+      return;
+    }
+    const reg = regs[idx];
+    const regUnitIds = getRecordUnitIds(reg);
+    if (!canAccessAnyUnit(user, regUnitIds)) {
+      res.status(403).json({ error: 'Akses ditolak untuk menerima pendaftar unit lain.' });
+      return;
+    }
+    if (
+      !reg.treasurerVerification?.verified ||
+      !reg.treasurerVerification?.receiptPrintedAt ||
+      !reg.teamVerification?.verified
+    ) {
+      res.status(400).json({
+        error:
+          'Pendaftar belum menyelesaikan alur verifikasi PPDB (Verifikasi Bendahara -> Cetak Kwitansi -> Tim Verifikasi PPDB Unit).',
+      });
+      return;
+    }
+
+    const requestedUnitId = req.body?.unitId ? String(req.body.unitId).trim() : '';
+    let targetUnitIdsToEnroll: string[] = [];
+    if (requestedUnitId) {
+      if (!regUnitIds.includes(requestedUnitId) || !canAccessUnit(user, requestedUnitId)) {
+        res.status(403).json({ error: 'Unit tujuan pendaftaran tidak sesuai hak akses Anda.' });
+        return;
+      }
+      targetUnitIdsToEnroll = [requestedUnitId];
+    } else if (user.role === 'PENGURUS_YAYASAN') {
+      targetUnitIdsToEnroll = regUnitIds;
+    } else {
+      targetUnitIdsToEnroll = regUnitIds.filter((uid) => canAccessUnit(user, uid));
+    }
+
+    const existingEnrolledUnitIds = Array.isArray(reg.enrolledUnitIds)
+      ? reg.enrolledUnitIds
+      : reg.enrolledStudentId
+        ? [reg.unitId]
+        : [];
+    const alreadyStudent = reg.enrolledStudentId
+      ? db.students.find((s) => s.id === reg.enrolledStudentId)
+      : undefined;
+
+    if (
+      alreadyStudent &&
+      targetUnitIdsToEnroll.every((uid) => existingEnrolledUnitIds.includes(uid))
+    ) {
+      res.status(400).json({
+        error: 'Pendaftar ini sudah tercatat ke dalam Data Siswa untuk unit yang dipilih.',
+      });
+      return;
+    }
+
+    const mergedEnrolledUnits = Array.from(
+      new Set([...existingEnrolledUnitIds, ...targetUnitIdsToEnroll])
+    );
+
+    let studentRecord: StudentRecord;
+    if (alreadyStudent) {
+      const mergedStudentUnits = Array.from(
+        new Set([...getRecordUnitIds(alreadyStudent), ...targetUnitIdsToEnroll])
+      );
+      const stuIdx = db.students.findIndex((s) => s.id === alreadyStudent.id);
+      db.students[stuIdx] = {
+        ...alreadyStudent,
+        unitId: mergedStudentUnits[0],
+        unitIds: mergedStudentUnits,
+      };
+      studentRecord = db.students[stuIdx];
+    } else {
+      const primaryUnit = db.units.find((u) => u.id === mergedEnrolledUnits[0]);
+      const codePrefix = (primaryUnit?.code || 'YCN').split('-').pop() || 'STU';
+      const year = new Date().getFullYear();
+      studentRecord = {
+        id: makeId('stu'),
+        nis: `${codePrefix}-${year}-${String(db.students.length + 101)}`,
+        fullName: reg.fullName,
+        unitId: mergedEnrolledUnits[0],
+        unitIds: mergedEnrolledUnits,
+        gradeLevel: reg.targetProgram || primaryUnit?.unitType || 'Siswa Baru',
+        guardianName: reg.guardianName,
+        guardianPhone: reg.guardianPhone,
+        scholarshipStatus: 'Reguler',
+        status: 'Aktif',
+        enrollmentYear: year,
+      };
+      db.students.unshift(studentRecord);
+    }
+
+    regs[idx] = {
+      ...reg,
+      status: 'Diterima',
+      enrolledStudentId: studentRecord.id,
+      enrolledUnitIds: mergedEnrolledUnits,
+    };
+    db.ppdbRegistrations = regs;
+    saveDb(db);
+    res.status(201).json({
+      student: studentRecord,
+      registration: regs[idx],
+      db: sanitizeDbForUser(db, user),
+    });
+  });
+
+  app.get(
+    '/api/ppdb/registrations/:regId/documents/:docId',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const user = req.user!;
+      const db = ensureDb();
+      const { regId, docId } = req.params;
+      const reg = (db.ppdbRegistrations || []).find((r) => r.id === regId);
+      if (!reg) {
+        res.status(404).json({ error: 'Data pendaftar PPDB tidak ditemukan.' });
+        return;
+      }
+      if (!canAccessAnyUnit(user, getRecordUnitIds(reg))) {
+        res.status(403).json({ error: 'Akses ditolak untuk membuka dokumen pendaftar unit lain.' });
+        return;
+      }
+      const doc = (reg.documents || []).find((d) => d.id === docId);
+      if (!doc || !doc.storedName) {
+        res.status(404).json({ error: 'Dokumen pendaftar tidak ditemukan.' });
+        return;
+      }
+      const filePath = resolvePpdbUploadPath(doc.storedName);
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.status(404).json({ error: 'Berkas dokumen tidak tersedia di server.' });
+        return;
+      }
+      res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename="${encodeURIComponent(doc.fileName)}"`
+      );
+      res.sendFile(filePath);
+    }
+  );
+
+  app.delete('/api/ppdb/registrations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const db = ensureDb();
+    const { id } = req.params;
+    const regs = db.ppdbRegistrations || [];
+    const existing = regs.find((r) => r.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'Data pendaftar PPDB tidak ditemukan.' });
+      return;
+    }
+    if (!canAccessAnyUnit(user, getRecordUnitIds(existing))) {
+      res.status(403).json({ error: 'Akses ditolak untuk menghapus pendaftar unit lain.' });
+      return;
+    }
+    deleteStoredPpdbFiles(existing.documents);
+    db.ppdbRegistrations = regs.filter((r) => r.id !== id);
+    saveDb(db);
+    res.json(sanitizeDbForUser(db, user));
+  });
 
   // ==========================================
   // GITHUB APPLICATION UPDATE ROUTES (YAYASAN ADMIN ONLY)

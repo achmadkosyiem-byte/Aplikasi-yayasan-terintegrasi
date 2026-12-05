@@ -247,12 +247,206 @@ export interface StudentRecord {
   nis: string;
   fullName: string;
   unitId: string;
+  unitIds?: string[];
   gradeLevel: string;
   guardianName: string;
   guardianPhone: string;
   scholarshipStatus: ScholarshipStatus;
   status: StudentStatus;
   enrollmentYear: number;
+}
+
+export type PpdbRegistrationStatus =
+  | 'Menunggu Verifikasi'
+  | 'Terverifikasi Bendahara'
+  | 'Kwitansi Dicetak'
+  | 'Terverifikasi'
+  | 'Diterima'
+  | 'Ditolak';
+
+export type ParentLifeStatus = 'Masih Hidup' | 'Sudah Meninggal';
+export type GuardianSource = 'SAMA_AYAH' | 'SAMA_IBU' | 'LAINNYA';
+
+export interface ParentPersonIdentity {
+  fullName: string;
+  birthPlace: string;
+  birthDate: string;
+  nik: string;
+  lifeStatus: ParentLifeStatus;
+  occupation: string;
+  monthlyIncome: string;
+}
+
+export interface PpdbTreasurerVerification {
+  verified: boolean;
+  receiptNumber?: string;
+  paymentAmount?: number;
+  paymentMethod?: 'Tunai' | 'Transfer Bank' | 'Bebas Biaya / Beasiswa';
+  paymentDescription?: string;
+  verifiedAt?: string;
+  verifiedBy?: string;
+  verifierMemberId?: string;
+  unitId?: string;
+  notes?: string;
+  receiptPrintedAt?: string;
+  receiptPrintedBy?: string;
+}
+
+export interface PpdbTeamVerification {
+  verified: boolean;
+  verifiedAt?: string;
+  verifiedBy?: string;
+  verifierMemberId?: string;
+  unitId?: string;
+  notes?: string;
+}
+
+export type PpdbCommitteeRole =
+  | 'Penanggung Jawab'
+  | 'Ketua'
+  | 'Wakil'
+  | 'Sekretaris'
+  | 'Bendahara'
+  | 'Verifikator'
+  | 'Anggota';
+
+export const PPDB_COMMITTEE_ROLES: PpdbCommitteeRole[] = [
+  'Penanggung Jawab',
+  'Ketua',
+  'Wakil',
+  'Sekretaris',
+  'Bendahara',
+  'Verifikator',
+  'Anggota',
+];
+
+export interface PpdbCommitteeAssignment {
+  memberId: string; // teacher.id or member.id
+  role: PpdbCommitteeRole;
+}
+
+export interface PpdbCommitteeMember {
+  id: string; // teacher.id or member.id
+  source: 'teacher' | 'member';
+  fullName: string;
+  roleLabel: string;
+  ppdbRole?: PpdbCommitteeRole;
+  ppdbRoles?: PpdbCommitteeRole[];
+}
+
+export interface PpdbUnitConfig {
+  unitId: string;
+  isOpen: boolean;
+  academicYearLabel: string;
+  periodLabel: string;
+  quota: number;
+  registrationFee?: number;
+  requirementsNote: string;
+  committeeIds: string[]; // IDs of unit teachers or unit members assigned to Panitia PPDB
+  treasurerIds?: string[]; // Subset or unit personnel acting as Bendahara PPDB unit
+  verifierIds?: string[]; // Subset or unit personnel acting as Verifikator PPDB unit
+  committeeAssignments?: PpdbCommitteeAssignment[]; // Structured Panitia PPDB role assignments
+}
+
+export interface RegionItem {
+  code: string;
+  name: string;
+}
+
+export interface RegionSelection {
+  provinceCode: string;
+  provinceName: string;
+  regencyCode: string;
+  regencyName: string;
+  districtCode: string;
+  districtName: string;
+  villageCode: string;
+  villageName: string;
+  addressDetail?: string;
+}
+
+export type PpdbDocumentType =
+  | 'Kartu Keluarga (KK)'
+  | 'Akta Kelahiran'
+  | 'Pas Foto'
+  | 'Ijazah / SKL';
+
+export interface PpdbDocumentItem {
+  id: string;
+  docType: PpdbDocumentType;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storedName?: string;
+  uploadedAt: string;
+}
+
+export interface PpdbDocumentUploadPayload {
+  docType: PpdbDocumentType;
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+export interface PpdbRegistration {
+  id: string;
+  registrationNumber: string;
+  unitId: string; // Primary selected unit
+  unitIds?: string[]; // All selected units across active PPDB units
+  fullName: string;
+  gender: 'Laki-laki' | 'Perempuan';
+  birthPlace: string;
+  birthDate: string;
+  previousSchool: string;
+  targetProgram: string;
+  father?: ParentPersonIdentity;
+  mother?: ParentPersonIdentity;
+  guardianSource?: GuardianSource;
+  guardian?: ParentPersonIdentity;
+  guardianName: string;
+  guardianRelation?: 'Ayah' | 'Ibu' | 'Wali';
+  guardianOccupation?: string;
+  guardianPhone: string;
+  provinceCode?: string;
+  provinceName?: string;
+  regencyCode?: string;
+  regencyName?: string;
+  districtCode?: string;
+  districtName?: string;
+  villageCode?: string;
+  villageName?: string;
+  addressDetail?: string;
+  address: string;
+  notes?: string;
+  documents?: PpdbDocumentItem[];
+  treasurerVerification?: PpdbTreasurerVerification;
+  teamVerification?: PpdbTeamVerification;
+  status: PpdbRegistrationStatus;
+  enrolledStudentId?: string;
+  enrolledUnitIds?: string[];
+  createdAt: string;
+}
+
+export interface PublicPpdbSlipSummary {
+  registrationNumber: string;
+  fullName: string;
+  gender: 'Laki-laki' | 'Perempuan';
+  birthPlace: string;
+  birthDate: string;
+  previousSchool: string;
+  targetProgram: string;
+  unitNames: string[];
+  address: string;
+  fatherName: string;
+  motherName: string;
+  guardianName: string;
+  guardianRelation: 'Ayah' | 'Ibu' | 'Wali';
+  guardianSource: GuardianSource;
+  guardianPhone: string;
+  documentsCount: number;
+  documentNames: string[];
+  status: PpdbRegistrationStatus;
+  createdAt: string;
 }
 
 export interface FoundationDatabase {
@@ -269,6 +463,19 @@ export interface FoundationDatabase {
   classGroups: ClassGroupRecord[];
   curriculumStandards: CurriculumStandardRecord[];
   calendarEvents: AcademicCalendarEvent[];
+  ppdbConfigs: PpdbUnitConfig[];
+  ppdbRegistrations: PpdbRegistration[];
+}
+
+export interface PublicPpdbUnitSummary {
+  unitId: string;
+  isOpen: boolean;
+  academicYearLabel: string;
+  periodLabel: string;
+  quota: number;
+  registrationFee?: number;
+  requirementsNote: string;
+  committee: PpdbCommitteeMember[];
 }
 
 export interface PublicSiteData {
@@ -298,6 +505,7 @@ export interface PublicSiteData {
     division: string;
     structureLevel?: StructureLevel;
   }>;
+  ppdbUnits: PublicPpdbUnitSummary[];
 }
 
 export interface GitHubCommitSnapshot {

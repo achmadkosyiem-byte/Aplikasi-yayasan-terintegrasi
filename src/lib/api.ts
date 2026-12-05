@@ -10,8 +10,17 @@ import type {
   FoundationDatabase,
   FoundationInfo,
   FoundationUnit,
+  GuardianSource,
+  ParentPersonIdentity,
+  PpdbCommitteeAssignment,
+  PpdbDocumentUploadPayload,
+  PpdbRegistration,
+  PpdbRegistrationStatus,
+  PpdbUnitConfig,
   PublicInquiry,
+  PublicPpdbSlipSummary,
   PublicSiteData,
+  RegionItem,
   ScheduleEntry,
   StudentRecord,
   SubjectRecord,
@@ -72,6 +81,62 @@ export const api = {
     message: string;
   }): Promise<{ ok: boolean; id: string }> {
     return request('/api/public/inquiries', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getProvinces(): Promise<RegionItem[]> {
+    return request<RegionItem[]>('/api/regions/provinces');
+  },
+
+  getRegencies(provinceCode: string): Promise<RegionItem[]> {
+    return request<RegionItem[]>(`/api/regions/regencies/${encodeURIComponent(provinceCode)}`);
+  },
+
+  getDistricts(regencyCode: string): Promise<RegionItem[]> {
+    return request<RegionItem[]>(`/api/regions/districts/${encodeURIComponent(regencyCode)}`);
+  },
+
+  getVillages(districtCode: string): Promise<RegionItem[]> {
+    return request<RegionItem[]>(`/api/regions/villages/${encodeURIComponent(districtCode)}`);
+  },
+
+  submitPublicPpdb(payload: {
+    unitId?: string;
+    unitIds: string[];
+    fullName: string;
+    gender: 'Laki-laki' | 'Perempuan';
+    birthPlace: string;
+    birthDate: string;
+    previousSchool: string;
+    targetProgram: string;
+    father: ParentPersonIdentity;
+    mother: ParentPersonIdentity;
+    guardianSource: GuardianSource;
+    guardian?: ParentPersonIdentity;
+    guardianPhone: string;
+    provinceCode: string;
+    provinceName: string;
+    regencyCode: string;
+    regencyName: string;
+    districtCode: string;
+    districtName: string;
+    villageCode: string;
+    villageName: string;
+    addressDetail: string;
+    address?: string;
+    notes?: string;
+    documents?: PpdbDocumentUploadPayload[];
+  }): Promise<{
+    ok: boolean;
+    registrationNumber: string;
+    unitName: string;
+    unitNames: string[];
+    status: PpdbRegistrationStatus;
+    slip: PublicPpdbSlipSummary;
+  }> {
+    return request('/api/public/ppdb', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -478,5 +543,115 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload || {}),
     });
+  },
+
+  updatePpdbConfig(
+    unitId: string,
+    payload: {
+      isOpen: boolean;
+      academicYearLabel: string;
+      periodLabel: string;
+      quota: number;
+      registrationFee?: number;
+      requirementsNote: string;
+      committeeIds: string[];
+      treasurerIds?: string[];
+      verifierIds?: string[];
+      committeeAssignments?: PpdbCommitteeAssignment[];
+    }
+  ): Promise<{ config: PpdbUnitConfig; db: FoundationDatabase }> {
+    return request(`/api/ppdb/config/${unitId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  verifyPpdbPayment(
+    id: string,
+    payload: {
+      unitId?: string;
+      paymentAmount: number;
+      paymentMethod: 'Tunai' | 'Transfer Bank' | 'Bebas Biaya / Beasiswa';
+      paymentDescription: string;
+      verifierMemberId?: string;
+      verifiedByName?: string;
+      notes?: string;
+    }
+  ): Promise<{ registration: PpdbRegistration; db: FoundationDatabase }> {
+    return request(`/api/ppdb/registrations/${id}/verify-payment`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  printPpdbReceipt(
+    id: string
+  ): Promise<{ registration: PpdbRegistration; db: FoundationDatabase }> {
+    return request(`/api/ppdb/registrations/${id}/print-receipt`, {
+      method: 'POST',
+    });
+  },
+
+  verifyPpdbTeam(
+    id: string,
+    payload: {
+      unitId?: string;
+      verifierMemberId?: string;
+      verifiedByName?: string;
+      notes?: string;
+    }
+  ): Promise<{ registration: PpdbRegistration; db: FoundationDatabase }> {
+    return request(`/api/ppdb/registrations/${id}/verify-team`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updatePpdbRegistrationStatus(
+    id: string,
+    status: PpdbRegistrationStatus
+  ): Promise<{ registration: PpdbRegistration; db: FoundationDatabase }> {
+    return request(`/api/ppdb/registrations/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  enrollPpdbRegistration(
+    id: string,
+    unitId?: string
+  ): Promise<{ student: StudentRecord; registration: PpdbRegistration; db: FoundationDatabase }> {
+    return request(`/api/ppdb/registrations/${id}/enroll`, {
+      method: 'POST',
+      body: JSON.stringify(unitId ? { unitId } : {}),
+    });
+  },
+
+  deletePpdbRegistration(id: string): Promise<FoundationDatabase> {
+    return request(`/api/ppdb/registrations/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async fetchPpdbDocumentBlob(regId: string, docId: string): Promise<Blob> {
+    const headers: Record<string, string> = {};
+    if (inMemoryToken) {
+      headers['Authorization'] = `Bearer ${inMemoryToken}`;
+    }
+    const res = await fetch(
+      `/api/ppdb/registrations/${encodeURIComponent(regId)}/documents/${encodeURIComponent(docId)}`,
+      { headers }
+    );
+    if (!res.ok) {
+      let message = 'Gagal mengunduh dokumen pendaftar.';
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) message = err.error;
+      } catch {
+        // ignore json parse error
+      }
+      throw new Error(message);
+    }
+    return res.blob();
   },
 };

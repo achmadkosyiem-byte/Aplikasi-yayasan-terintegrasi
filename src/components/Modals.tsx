@@ -1350,8 +1350,22 @@ export function StudentModal({
   onSubmit: (data: Omit<StudentRecord, 'id'>) => Promise<void>;
   saving: boolean;
 }) {
-  const [unitId, setUnitId] = useState(
-    initialStudent?.unitId || defaultUnitId || units[0]?.id || ''
+  const initialIds = initialStudent
+    ? Array.from(
+        new Set(
+          (Array.isArray(initialStudent.unitIds) && initialStudent.unitIds.length > 0
+            ? initialStudent.unitIds
+            : [initialStudent.unitId]
+          ).filter(Boolean)
+        )
+      )
+    : [defaultUnitId || units[0]?.id || ''].filter(Boolean);
+
+  const visibleUnitIdSet = new Set(units.map((u) => u.id));
+  const preservedOutsideUnitIds = initialIds.filter((uid) => !visibleUnitIdSet.has(uid));
+
+  const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>(() =>
+    initialIds.filter((uid) => visibleUnitIdSet.has(uid))
   );
   const [nis, setNis] = useState(initialStudent?.nis ?? '2026-0107');
   const [fullName, setFullName] = useState(initialStudent?.fullName ?? '');
@@ -1366,11 +1380,19 @@ export function StudentModal({
     String(initialStudent?.enrollmentYear ?? new Date().getFullYear())
   );
 
+  const toggleUnit = (uid: string) => {
+    setSelectedUnitIds((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!unitId || !nis.trim() || !fullName.trim()) return;
+    const combinedUnitIds = Array.from(new Set([...preservedOutsideUnitIds, ...selectedUnitIds]));
+    if (combinedUnitIds.length === 0 || !nis.trim() || !fullName.trim()) return;
     await onSubmit({
-      unitId,
+      unitId: combinedUnitIds[0],
+      unitIds: combinedUnitIds,
       nis: nis.trim(),
       fullName: fullName.trim(),
       gradeLevel: gradeLevel.trim() || 'Umum',
@@ -1382,10 +1404,17 @@ export function StudentModal({
     });
   };
 
+  const categoryOrder: Array<FoundationUnit['category']> = [
+    'Formal',
+    'Non Formal',
+    'Extrakurikuler',
+    'Organisasi',
+  ];
+
   return (
     <ModalShell
       title={initialStudent ? 'Ubah Data Siswa' : 'Tambah Data Siswa Baru'}
-      subtitle="Catat identitas siswa, unit pendidikan/pembinaan, data wali, dan kategori beasiswa."
+      subtitle="Satu siswa dapat tercatat di lebih dari satu unit (mis. Formal + Madin/TPQ + Ekstrakurikuler + Organisasi)."
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -1414,33 +1443,54 @@ export function StudentModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className={labelCls}>Unit Penyelenggara</label>
-            <select
-              value={unitId}
-              onChange={(e) => setUnitId(e.target.value)}
-              className={inputCls}
-              required
-            >
-              {units.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.code} — {u.name}
-                </option>
-              ))}
-            </select>
+        <div className="border border-slate-200 rounded-lg p-3.5 bg-stone-50/70 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-medium text-slate-700">
+              Unit Penyelenggara / Lembaga yang Diikuti ({selectedUnitIds.length} dipilih)
+            </label>
+            {preservedOutsideUnitIds.length > 0 && (
+              <span className="text-[11px] text-slate-500">
+                +{preservedOutsideUnitIds.length} unit lain tetap tersimpan
+              </span>
+            )}
           </div>
-          <div>
-            <label className={labelCls}>Jenjang / Kelas</label>
-            <input
-              type="text"
-              value={gradeLevel}
-              onChange={(e) => setGradeLevel(e.target.value)}
-              placeholder="Contoh: SD Kelas 4A, SMP Kelas 7B"
-              className={inputCls}
-              required
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-48 overflow-y-auto pr-1">
+            {categoryOrder.map((cat) => {
+              const catUnits = units.filter((u) => u.category === cat);
+              if (catUnits.length === 0) return null;
+              return (
+                <div key={cat} className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                  <p className="text-[11px] font-semibold text-slate-700">{cat}</p>
+                  {catUnits.map((u) => (
+                    <label
+                      key={u.id}
+                      className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedUnitIds.includes(u.id)}
+                        onChange={() => toggleUnit(u.id)}
+                        className="mt-0.5 rounded border-slate-300 text-emerald-800 focus:ring-emerald-800"
+                      />
+                      <span className="leading-snug">{u.name}</span>
+                    </label>
+                  ))}
+                </div>
+              );
+            })}
           </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Jenjang / Kelas / Program</label>
+          <input
+            type="text"
+            value={gradeLevel}
+            onChange={(e) => setGradeLevel(e.target.value)}
+            placeholder="Contoh: MTs Kelas 7A + Madin Ula"
+            className={inputCls}
+            required
+          />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

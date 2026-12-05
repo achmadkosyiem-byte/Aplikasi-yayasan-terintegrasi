@@ -731,7 +731,10 @@
       "guardianPhone": "0812-7741-2201",
       "scholarshipStatus": "Beasiswa Penuh",
       "status": "Aktif",
-      "enrollmentYear": 2022
+      "enrollmentYear": 2022,
+      "unitIds": [
+        "unit-formal-mi"
+      ]
     },
     {
       "id": "stu-2",
@@ -743,7 +746,10 @@
       "guardianPhone": "0813-4410-8932",
       "scholarshipStatus": "Subsidi Sebagian",
       "status": "Aktif",
-      "enrollmentYear": 2024
+      "enrollmentYear": 2024,
+      "unitIds": [
+        "unit-formal-mts"
+      ]
     },
     {
       "id": "stu-3",
@@ -755,7 +761,10 @@
       "guardianPhone": "0857-9120-4415",
       "scholarshipStatus": "Beasiswa Penuh",
       "status": "Aktif",
-      "enrollmentYear": 2025
+      "enrollmentYear": 2025,
+      "unitIds": [
+        "unit-formal-ma"
+      ]
     },
     {
       "id": "stu-4",
@@ -767,7 +776,10 @@
       "guardianPhone": "0819-3302-1180",
       "scholarshipStatus": "Subsidi Sebagian",
       "status": "Aktif",
-      "enrollmentYear": 2024
+      "enrollmentYear": 2024,
+      "unitIds": [
+        "unit-nonformal-tpq"
+      ]
     },
     {
       "id": "stu-5",
@@ -779,7 +791,10 @@
       "guardianPhone": "0812-5541-9023",
       "scholarshipStatus": "Beasiswa Penuh",
       "status": "Aktif",
-      "enrollmentYear": 2024
+      "enrollmentYear": 2024,
+      "unitIds": [
+        "unit-nonformal-wustha"
+      ]
     },
     {
       "id": "stu-6",
@@ -791,7 +806,10 @@
       "guardianPhone": "0852-1190-7731",
       "scholarshipStatus": "Reguler",
       "status": "Aktif",
-      "enrollmentYear": 2025
+      "enrollmentYear": 2025,
+      "unitIds": [
+        "unit-nonformal-pkbm"
+      ]
     },
     {
       "id": "stu-7",
@@ -803,7 +821,10 @@
       "guardianPhone": "0813-9021-8834",
       "scholarshipStatus": "Reguler",
       "status": "Aktif",
-      "enrollmentYear": 2024
+      "enrollmentYear": 2024,
+      "unitIds": [
+        "unit-extrakurikuler"
+      ]
     },
     {
       "id": "stu-8",
@@ -815,7 +836,10 @@
       "guardianPhone": "0856-7731-4092",
       "scholarshipStatus": "Reguler",
       "status": "Aktif",
-      "enrollmentYear": 2025
+      "enrollmentYear": 2025,
+      "unitIds": [
+        "unit-organisasi"
+      ]
     }
   ],
   "teachers": [
@@ -1471,6 +1495,444 @@
       "startDate": "2026-12-19",
       "endDate": "2026-12-19",
       "notes": "Penyerahan rapor akhir semester ganjil."
+    }
+  ],
+  "ppdbConfigs": [
+    {
+      "unitId": "unit-formal-mi",
+      "isOpen": true,
+      "academicYearLabel": "2026/2027",
+      "periodLabel": "Gelombang 1 · Jan–Jun 2026",
+      "quota": 60,
+      "requirementsNote": "Usia minimal 6 tahun pada Juli 2026. Menyerahkan fotokopi Akta Kelahiran, Kartu Keluarga, dan mengikuti observasi kesiapan belajar.",
+      "committeeIds": [
+        "mem-mi-1",
+        "mem-mi-2",
+        "tchr-mi-3",
+        "tchr-mi-2",
+        "tchr-mi-1"
+      ],
+      "registrationFee": 250000,
+      "treasurerIds": [
+        "tchr-mi-1"
+      ],
+      "verifierIds": [
+        "mem-mi-2",
+        "tchr-mi-2"
+      ],
+      "committeeAssignments": [
+        {
+          "memberId": "mem-mi-1",
+          "role": "Penanggung Jawab"
+        },
+        {
+          "memberId": "mem-mi-2",
+          "role": "Ketua"
+        },
+        {
+          "memberId": "tchr-mi-3",
+          "role": "Wakil"
+        },
+        {
+          "memberId": "tchr-mi-2",
+          "role": "Sekretaris"
+        },
+        {
+          "memberId": "tchr-mi-1",
+          "role": "Bendahara"
+        },
+        {
+          "memberId": "mem-mi-2",
+          "role": "Verifikator"
+        },
+        {
+          "memberId": "tchr-mi-2",
+          "role": "Verifikator"
+        },
+        {
+          "memberId": "tchr-mi-3",
+          "role": "Anggota"
+        }
+      ]
+    },
+    {
+      "unitId": "unit-formal-mts",
+      "isOpen": false,
+      "academicYearLabel": "2026/2027",
+      "periodLabel": "Gelombang 1 · Segera Dibuka",
+      "quota": 64,
+      "requirementsNote": "Lulusan SD/MI sederajat. Mengikuti tes baca Al-Qur'an dan pemetaan kelas Tahfidz/Reguler.",
+      "committeeIds": [
+        "mem-mts-1",
+        "mem-mts-2",
+        "tchr-mts-2",
+        "tchr-mts-1"
+      ],
+      "registrationFee": 300000,
+      "treasurerIds": [
+        "mem-mts-2"
+      ],
+      "verifierIds": [
+        "tchr-mts-1"
+      ],
+      "committeeAssignments": [
+        {
+          "memberId": "mem-mts-1",
+          "role": "Penanggung Jawab"
+        },
+        {
+          "memberId": "mem-mts-2",
+          "role": "Ketua"
+        },
+        {
+          "memberId": "tchr-mts-2",
+          "role": "Sekretaris"
+        },
+        {
+          "memberId": "mem-mts-2",
+          "role": "Bendahara"
+        },
+        {
+          "memberId": "tchr-mts-1",
+          "role": "Verifikator"
+        },
+        {
+          "memberId": "tchr-mts-2",
+          "role": "Anggota"
+        }
+      ]
+    },
+    {
+      "unitId": "unit-formal-ma",
+      "isOpen": false,
+      "academicYearLabel": "2026/2027",
+      "periodLabel": "Gelombang 1 · Segera Dibuka",
+      "quota": 60,
+      "requirementsNote": "Lulusan SMP/MTs sederajat. Menyiapkan rapor semester 1–5 dan memilih peminatan MIPA, IPS, atau Keagamaan.",
+      "committeeIds": [
+        "mem-ma-1",
+        "mem-ma-2",
+        "tchr-ma-2",
+        "tchr-ma-1"
+      ],
+      "registrationFee": 350000,
+      "treasurerIds": [
+        "mem-ma-2"
+      ],
+      "verifierIds": [
+        "tchr-ma-1"
+      ],
+      "committeeAssignments": [
+        {
+          "memberId": "mem-ma-1",
+          "role": "Penanggung Jawab"
+        },
+        {
+          "memberId": "mem-ma-2",
+          "role": "Ketua"
+        },
+        {
+          "memberId": "tchr-ma-2",
+          "role": "Sekretaris"
+        },
+        {
+          "memberId": "mem-ma-2",
+          "role": "Bendahara"
+        },
+        {
+          "memberId": "tchr-ma-1",
+          "role": "Verifikator"
+        },
+        {
+          "memberId": "tchr-ma-2",
+          "role": "Anggota"
+        }
+      ]
+    },
+    {
+      "unitId": "unit-nonformal-tpq",
+      "isOpen": true,
+      "academicYearLabel": "2026/2027",
+      "periodLabel": "Pendaftaran Santri Baru Sepanjang Semester",
+      "quota": 80,
+      "requirementsNote": "Terbuka untuk anak usia 4–12 tahun. Penempatan jilid Yanbu'a dan kelas Madin Ula dilakukan setelah tes penempatan awal.",
+      "committeeIds": [
+        "mem-tpq-1",
+        "mem-tpq-2",
+        "tchr-tpq-2",
+        "tchr-tpq-1"
+      ],
+      "registrationFee": 100000,
+      "treasurerIds": [
+        "mem-tpq-2"
+      ],
+      "verifierIds": [
+        "tchr-tpq-1"
+      ],
+      "committeeAssignments": [
+        {
+          "memberId": "mem-tpq-1",
+          "role": "Penanggung Jawab"
+        },
+        {
+          "memberId": "mem-tpq-2",
+          "role": "Ketua"
+        },
+        {
+          "memberId": "tchr-tpq-2",
+          "role": "Wakil"
+        },
+        {
+          "memberId": "tchr-tpq-1",
+          "role": "Sekretaris"
+        },
+        {
+          "memberId": "mem-tpq-2",
+          "role": "Bendahara"
+        },
+        {
+          "memberId": "tchr-tpq-1",
+          "role": "Verifikator"
+        },
+        {
+          "memberId": "tchr-tpq-2",
+          "role": "Anggota"
+        }
+      ]
+    },
+    {
+      "unitId": "unit-nonformal-wustha",
+      "isOpen": false,
+      "academicYearLabel": "2026/2027",
+      "periodLabel": "Belum Dibuka",
+      "quota": 40,
+      "requirementsNote": "Terbuka bagi santri lulusan Madin Ula atau hafidz pemula yang ingin mengikuti kajian kitab kuning & tahfidz.",
+      "committeeIds": [
+        "mem-wst-1",
+        "tchr-wst-1",
+        "tchr-wst-2"
+      ],
+      "registrationFee": 150000,
+      "treasurerIds": [
+        "tchr-wst-1"
+      ],
+      "verifierIds": [
+        "tchr-wst-2"
+      ],
+      "committeeAssignments": [
+        {
+          "memberId": "mem-wst-1",
+          "role": "Penanggung Jawab"
+        },
+        {
+          "memberId": "tchr-wst-1",
+          "role": "Ketua"
+        },
+        {
+          "memberId": "tchr-wst-2",
+          "role": "Sekretaris"
+        },
+        {
+          "memberId": "tchr-wst-1",
+          "role": "Bendahara"
+        },
+        {
+          "memberId": "tchr-wst-2",
+          "role": "Verifikator"
+        }
+      ]
+    },
+    {
+      "unitId": "unit-nonformal-pkbm",
+      "isOpen": false,
+      "academicYearLabel": "2026/2027",
+      "periodLabel": "Belum Dibuka",
+      "quota": 35,
+      "requirementsNote": "Melampirkan ijazah jenjang sebelumnya dan fotokopi KTP/KK untuk program kesetaraan Paket B/C atau kursus vokasi.",
+      "committeeIds": [
+        "mem-pkb-1",
+        "tchr-pkb-1",
+        "tchr-pkb-2"
+      ],
+      "registrationFee": 150000,
+      "treasurerIds": [
+        "tchr-pkb-1"
+      ],
+      "verifierIds": [
+        "tchr-pkb-2"
+      ],
+      "committeeAssignments": [
+        {
+          "memberId": "mem-pkb-1",
+          "role": "Penanggung Jawab"
+        },
+        {
+          "memberId": "tchr-pkb-1",
+          "role": "Ketua"
+        },
+        {
+          "memberId": "tchr-pkb-2",
+          "role": "Sekretaris"
+        },
+        {
+          "memberId": "tchr-pkb-1",
+          "role": "Bendahara"
+        },
+        {
+          "memberId": "tchr-pkb-2",
+          "role": "Verifikator"
+        }
+      ]
+    },
+    {
+      "unitId": "unit-extrakurikuler",
+      "isOpen": false,
+      "academicYearLabel": "2026/2027",
+      "periodLabel": "Belum Dibuka",
+      "quota": 100,
+      "requirementsNote": "Khusus peserta didik yayasan yang ingin mendaftar klub Hadroh, Pramuka Santri, Panahan, atau Kaligrafi.",
+      "committeeIds": [
+        "mem-eks-1",
+        "tchr-eks-1",
+        "tchr-eks-2"
+      ],
+      "registrationFee": 50000,
+      "treasurerIds": [
+        "tchr-eks-1"
+      ],
+      "verifierIds": [
+        "tchr-eks-2"
+      ],
+      "committeeAssignments": [
+        {
+          "memberId": "mem-eks-1",
+          "role": "Penanggung Jawab"
+        },
+        {
+          "memberId": "tchr-eks-1",
+          "role": "Ketua"
+        },
+        {
+          "memberId": "tchr-eks-1",
+          "role": "Bendahara"
+        },
+        {
+          "memberId": "tchr-eks-2",
+          "role": "Verifikator"
+        },
+        {
+          "memberId": "tchr-eks-2",
+          "role": "Anggota"
+        }
+      ]
+    },
+    {
+      "unitId": "unit-organisasi",
+      "isOpen": false,
+      "academicYearLabel": "2026/2027",
+      "periodLabel": "Belum Dibuka",
+      "quota": 50,
+      "requirementsNote": "Kaderisasi pengurus OSIS/organisasi santri dan relawan Lazis tingkat MTs dan MA.",
+      "committeeIds": [
+        "mem-org-1",
+        "mem-org-2",
+        "tchr-org-2",
+        "tchr-org-1"
+      ],
+      "registrationFee": 0,
+      "treasurerIds": [
+        "mem-org-2"
+      ],
+      "verifierIds": [
+        "tchr-org-1"
+      ],
+      "committeeAssignments": [
+        {
+          "memberId": "mem-org-1",
+          "role": "Penanggung Jawab"
+        },
+        {
+          "memberId": "mem-org-2",
+          "role": "Ketua"
+        },
+        {
+          "memberId": "tchr-org-2",
+          "role": "Sekretaris"
+        },
+        {
+          "memberId": "mem-org-2",
+          "role": "Bendahara"
+        },
+        {
+          "memberId": "tchr-org-1",
+          "role": "Verifikator"
+        },
+        {
+          "memberId": "tchr-org-2",
+          "role": "Anggota"
+        }
+      ]
+    }
+  ],
+  "ppdbRegistrations": [
+    {
+      "id": "ppdb-sample-1",
+      "registrationNumber": "PPDB-2026-0001",
+      "unitId": "unit-formal-mi",
+      "fullName": "Muhammad Al-Fatih Putra",
+      "gender": "Laki-laki",
+      "birthPlace": "Jakarta",
+      "birthDate": "2020-03-14",
+      "previousSchool": "TK Islam Al-Ikhlas Kemang",
+      "targetProgram": "Kelas 1 Reguler & Tahfidz Juz 30",
+      "guardianName": "Hendra Wijaya",
+      "guardianPhone": "0812-8841-9201",
+      "address": "Jl. Kemang Selatan VIII No. 12, Jakarta Selatan",
+      "notes": "Sudah lancar membaca huruf hijaiyah dasar.",
+      "status": "Terverifikasi",
+      "createdAt": "2026-11-29T08:30:00.000Z",
+      "unitIds": [
+        "unit-formal-mi"
+      ],
+      "enrolledUnitIds": [],
+      "treasurerVerification": {
+        "verified": true,
+        "receiptNumber": "KWT-PPDB-2026-0001",
+        "paymentAmount": 250000,
+        "paymentMethod": "Transfer Bank",
+        "paymentDescription": "Biaya Pendaftaran PPDB",
+        "verifiedAt": "2026-11-29T08:30:00.000Z",
+        "verifiedBy": "Bendahara PPDB Unit",
+        "unitId": "unit-formal-mi",
+        "receiptPrintedAt": "2026-11-29T08:30:00.000Z",
+        "receiptPrintedBy": "Bendahara PPDB Unit"
+      },
+      "teamVerification": {
+        "verified": true,
+        "verifiedAt": "2026-11-29T08:30:00.000Z",
+        "verifiedBy": "Tim Verifikasi PPDB Unit",
+        "unitId": "unit-formal-mi"
+      }
+    },
+    {
+      "id": "ppdb-sample-2",
+      "registrationNumber": "PPDB-2026-0002",
+      "unitId": "unit-nonformal-tpq",
+      "fullName": "Zahra Salsabila",
+      "gender": "Perempuan",
+      "birthPlace": "Depok",
+      "birthDate": "2018-09-21",
+      "previousSchool": "SDN Kemang 01",
+      "targetProgram": "TPQ Sore & Madin Ula Kelas 1",
+      "guardianName": "Nurul Aini",
+      "guardianPhone": "0856-9102-4418",
+      "address": "Jl. Bangka Raya Gg. Amal No. 5, Jakarta Selatan",
+      "status": "Menunggu Verifikasi",
+      "createdAt": "2026-12-01T10:15:00.000Z",
+      "unitIds": [
+        "unit-nonformal-tpq"
+      ],
+      "enrolledUnitIds": []
     }
   ]
 }

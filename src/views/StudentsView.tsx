@@ -10,6 +10,7 @@ import type {
 
 interface StudentsViewProps {
   units: FoundationUnit[];
+  allUnitLabels?: FoundationUnit[];
   students: StudentRecord[];
   onAddStudent: () => void;
   onEditStudent: (student: StudentRecord) => void;
@@ -17,8 +18,17 @@ interface StudentsViewProps {
   onSelectUnit: (unitId: string) => void;
 }
 
+function getStudentUnitIds(student: StudentRecord): string[] {
+  const list =
+    Array.isArray(student.unitIds) && student.unitIds.length > 0
+      ? student.unitIds
+      : [student.unitId];
+  return Array.from(new Set(list.filter(Boolean)));
+}
+
 export function StudentsView({
   units,
+  allUnitLabels,
   students,
   onAddStudent,
   onEditStudent,
@@ -30,22 +40,29 @@ export function StudentsView({
   const [statusFilter, setStatusFilter] = useState<'ALL' | StudentStatus>('ALL');
   const [query, setQuery] = useState('');
 
-  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
+  const accessibleUnitSet = useMemo(() => new Set(units.map((u) => u.id)), [units]);
+  const unitMap = useMemo(() => {
+    const source = allUnitLabels && allUnitLabels.length > 0 ? allUnitLabels : units;
+    return new Map(source.map((u) => [u.id, u]));
+  }, [allUnitLabels, units]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return students.filter((s) => {
-      if (unitFilter !== 'ALL' && s.unitId !== unitFilter) return false;
+      const stuUnitIds = getStudentUnitIds(s);
+      if (unitFilter !== 'ALL' && !stuUnitIds.includes(unitFilter)) return false;
       if (scholarshipFilter !== 'ALL' && s.scholarshipStatus !== scholarshipFilter) return false;
       if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
       if (q) {
-        const unitName = unitMap.get(s.unitId)?.name.toLowerCase() || '';
+        const unitNames = stuUnitIds
+          .map((uid) => unitMap.get(uid)?.name.toLowerCase() || '')
+          .join(' ');
         const match =
           s.fullName.toLowerCase().includes(q) ||
           s.nis.toLowerCase().includes(q) ||
           s.gradeLevel.toLowerCase().includes(q) ||
           s.guardianName.toLowerCase().includes(q) ||
-          unitName.includes(q);
+          unitNames.includes(q);
         if (!match) return false;
       }
       return true;
@@ -73,11 +90,13 @@ export function StudentsView({
       'Tahun Masuk',
     ];
     const rows = filtered.map((s) => {
-      const unitName = unitMap.get(s.unitId)?.name ?? '-';
+      const unitNames = getStudentUnitIds(s)
+        .map((uid) => unitMap.get(uid)?.name ?? uid)
+        .join('; ');
       return [
         s.nis,
         `"${s.fullName.replace(/"/g, '""')}"`,
-        `"${unitName.replace(/"/g, '""')}"`,
+        `"${unitNames.replace(/"/g, '""')}"`,
         `"${s.gradeLevel.replace(/"/g, '""')}"`,
         `"${s.guardianName.replace(/"/g, '""')}"`,
         s.guardianPhone,
@@ -270,7 +289,7 @@ export function StudentsView({
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
                 {filtered.map((stu) => {
-                  const unit = unitMap.get(stu.unitId);
+                  const stuUnitIds = getStudentUnitIds(stu);
                   return (
                     <tr key={stu.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3.5 px-4">
@@ -281,19 +300,27 @@ export function StudentsView({
                       </td>
                       <td className="py-3.5 px-4">
                         <p className="text-sm text-slate-900">{stu.gradeLevel}</p>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {unit ? (
-                            <button
-                              type="button"
-                              onClick={() => onSelectUnit(unit.id)}
-                              className="text-emerald-800 hover:underline font-medium"
-                            >
-                              {unit.name}
-                            </button>
-                          ) : (
-                            'Unit Yayasan'
-                          )}
-                        </p>
+                        <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs">
+                          {stuUnitIds.map((uid) => {
+                            const unitObj = unitMap.get(uid);
+                            const label = unitObj ? unitObj.name : uid;
+                            const canOpen = accessibleUnitSet.has(uid);
+                            return canOpen ? (
+                              <button
+                                key={uid}
+                                type="button"
+                                onClick={() => onSelectUnit(uid)}
+                                className="text-emerald-800 hover:underline font-medium text-left"
+                              >
+                                {label}
+                              </button>
+                            ) : (
+                              <span key={uid} className="text-slate-500">
+                                {label}
+                              </span>
+                            );
+                          })}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs">
                         <p className="text-slate-900 font-medium">{stu.guardianName}</p>

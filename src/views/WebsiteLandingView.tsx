@@ -1,12 +1,85 @@
-import { useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle2, Mail, MapPin, Phone, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CalendarDays,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  Lock,
+  Mail,
+  MapPin,
+  Phone,
+  Printer,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
 import { FoundationLogo } from '../components/FoundationLogo';
 import { UnitStructureChart, YayasanStructureChart } from '../components/OrgStructureChart';
+import {
+  PpdbRegistrationSlipModal,
+  PpdbRegistrationSlipSheet,
+} from '../components/PpdbPrintComponents';
+import { RegionSelector } from '../components/RegionSelector';
 import { ResilientImage } from '../components/ResilientImage';
 import { ProgramStatusText } from '../components/StatusText';
 import { api } from '../lib/api';
 import { formatCompactIDR, formatNumberID } from '../lib/format';
-import type { AuthUser, FoundationUnit, PublicSiteData, UnitCategory } from '../types/foundation';
+import type {
+  AuthUser,
+  FoundationUnit,
+  GuardianSource,
+  ParentLifeStatus,
+  ParentPersonIdentity,
+  PpdbDocumentType,
+  PpdbDocumentUploadPayload,
+  PublicPpdbSlipSummary,
+  PublicSiteData,
+  RegionSelection,
+  UnitCategory,
+} from '../types/foundation';
+
+const PPDB_DOC_SLOTS: Array<{
+  docType: PpdbDocumentType;
+  hint: string;
+}> = [
+  { docType: 'Kartu Keluarga (KK)', hint: 'PDF / JPG / PNG, maks 2 MB' },
+  { docType: 'Akta Kelahiran', hint: 'PDF / JPG / PNG, maks 2 MB' },
+  { docType: 'Pas Foto', hint: 'JPG / PNG / WEBP latar merah/biru, maks 2 MB' },
+  { docType: 'Ijazah / SKL', hint: 'Opsional bila belum lulus, PDF / JPG / PNG, maks 2 MB' },
+];
+
+const EMPTY_REGION_SELECTION: RegionSelection = {
+  provinceCode: '',
+  provinceName: '',
+  regencyCode: '',
+  regencyName: '',
+  districtCode: '',
+  districtName: '',
+  villageCode: '',
+  villageName: '',
+  addressDetail: '',
+};
+
+const EMPTY_PARENT_IDENTITY: ParentPersonIdentity = {
+  fullName: '',
+  birthPlace: '',
+  birthDate: '',
+  nik: '',
+  lifeStatus: 'Masih Hidup',
+  occupation: '',
+  monthlyIncome: '',
+};
+
+const INCOME_BRACKETS = [
+  'Tidak Berpenghasilan',
+  '< Rp 1.000.000',
+  'Rp 1.000.000 – Rp 2.500.000',
+  'Rp 2.500.000 – Rp 5.000.000',
+  'Rp 5.000.000 – Rp 10.000.000',
+  '> Rp 10.000.000',
+];
 
 const FOUR_CATEGORIES: UnitCategory[] = [
   'Formal',
@@ -28,10 +101,264 @@ export function WebsiteLandingView({
   onOpenLogin,
   onOpenDashboard,
 }: WebsiteLandingViewProps) {
-  const { foundation, units, programs, centralBoard, unitBoard = [] } = site;
+  const {
+    foundation,
+    units,
+    programs,
+    centralBoard,
+    unitBoard = [],
+    ppdbUnits = [],
+  } = site;
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | UnitCategory>('ALL');
   const [activeStructureScope, setActiveStructureScope] = useState<string>('YAYASAN');
   const [activeUnitDetail, setActiveUnitDetail] = useState<FoundationUnit | null>(null);
+
+  // PPDB Registration Form & Popup State
+  const ppdbByUnitId = useMemo(
+    () => new Map(ppdbUnits.map((item) => [item.unitId, item])),
+    [ppdbUnits]
+  );
+  const openPpdbUnits = useMemo(() => ppdbUnits.filter((item) => item.isOpen), [ppdbUnits]);
+  const openPpdbUnitIdsSet = useMemo(
+    () => new Set(openPpdbUnits.map((item) => item.unitId)),
+    [openPpdbUnits]
+  );
+  const hasAnyOpenPpdb = openPpdbUnits.length > 0;
+
+  const activePpdbUnits = useMemo(
+    () => units.filter((u) => openPpdbUnitIdsSet.has(u.id)),
+    [units, openPpdbUnitIdsSet]
+  );
+
+  const [ppdbModalOpen, setPpdbModalOpen] = useState(false);
+  const [ppdbStep, setPpdbStep] = useState<1 | 2 | 3 | 4>(1);
+  const [previewPpdbUnitId, setPreviewPpdbUnitId] = useState<string>(
+    () => openPpdbUnits[0]?.unitId || units[0]?.id || ''
+  );
+  const [selectedPpdbUnitIds, setSelectedPpdbUnitIds] = useState<string[]>(() =>
+    openPpdbUnits[0]?.unitId ? [openPpdbUnits[0].unitId] : []
+  );
+  const [studentFullName, setStudentFullName] = useState('');
+  const [studentGender, setStudentGender] = useState<'Laki-laki' | 'Perempuan'>('Laki-laki');
+  const [birthPlace, setBirthPlace] = useState('');
+  const [birthDate, setBirthDate] = useState('');
+  const [previousSchool, setPreviousSchool] = useState('');
+  const [targetProgram, setTargetProgram] = useState('');
+  const [fatherData, setFatherData] = useState<ParentPersonIdentity>(() => ({
+    ...EMPTY_PARENT_IDENTITY,
+  }));
+  const [motherData, setMotherData] = useState<ParentPersonIdentity>(() => ({
+    ...EMPTY_PARENT_IDENTITY,
+  }));
+  const [guardianSource, setGuardianSource] = useState<GuardianSource>('SAMA_AYAH');
+  const [manualGuardianData, setManualGuardianData] = useState<ParentPersonIdentity>(() => ({
+    ...EMPTY_PARENT_IDENTITY,
+  }));
+  const [guardianPhone, setGuardianPhone] = useState('');
+  const [regionAddress, setRegionAddress] = useState<RegionSelection>(EMPTY_REGION_SELECTION);
+  const [ppdbNotes, setPpdbNotes] = useState('');
+  const [uploadedDocs, setUploadedDocs] = useState<
+    Record<PpdbDocumentType, (PpdbDocumentUploadPayload & { sizeBytes: number }) | undefined>
+  >({
+    'Kartu Keluarga (KK)': undefined,
+    'Akta Kelahiran': undefined,
+    'Pas Foto': undefined,
+    'Ijazah / SKL': undefined,
+  });
+  const [submittingPpdb, setSubmittingPpdb] = useState(false);
+  const [ppdbError, setPpdbError] = useState('');
+  const [ppdbReceipt, setPpdbReceipt] = useState<{
+    registrationNumber: string;
+    unitNames: string[];
+    status: string;
+    slip: PublicPpdbSlipSummary;
+  } | null>(null);
+  const [printSlip, setPrintSlip] = useState<PublicPpdbSlipSummary | null>(null);
+
+  const effectiveGuardian = useMemo<ParentPersonIdentity>(() => {
+    if (guardianSource === 'SAMA_AYAH') return fatherData;
+    if (guardianSource === 'SAMA_IBU') return motherData;
+    return manualGuardianData;
+  }, [guardianSource, fatherData, motherData, manualGuardianData]);
+
+  const effectiveGuardianRelation: 'Ayah' | 'Ibu' | 'Wali' =
+    guardianSource === 'SAMA_AYAH'
+      ? 'Ayah'
+      : guardianSource === 'SAMA_IBU'
+        ? 'Ibu'
+        : 'Wali';
+
+  useEffect(() => {
+    if (!previewPpdbUnitId || !units.some((u) => u.id === previewPpdbUnitId)) {
+      setPreviewPpdbUnitId(openPpdbUnits[0]?.unitId || units[0]?.id || '');
+    }
+  }, [units, openPpdbUnits, previewPpdbUnitId]);
+
+  useEffect(() => {
+    setSelectedPpdbUnitIds((prev) => prev.filter((id) => openPpdbUnitIdsSet.has(id)));
+  }, [openPpdbUnitIdsSet]);
+
+  useEffect(() => {
+    if (!ppdbModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPpdbModalOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [ppdbModalOpen]);
+
+  const previewPpdbUnit = useMemo(
+    () => units.find((u) => u.id === previewPpdbUnitId) || null,
+    [units, previewPpdbUnitId]
+  );
+  const previewPpdbConfig = previewPpdbUnitId ? ppdbByUnitId.get(previewPpdbUnitId) || null : null;
+
+  const togglePpdbUnit = (unitId: string) => {
+    if (!openPpdbUnitIdsSet.has(unitId)) return;
+    setSelectedPpdbUnitIds((prev) =>
+      prev.includes(unitId) ? prev.filter((id) => id !== unitId) : [...prev, unitId]
+    );
+  };
+
+  const openPpdbPopup = (preselectUnitId?: string) => {
+    setPpdbError('');
+    setPpdbStep(1);
+    if (preselectUnitId && openPpdbUnitIdsSet.has(preselectUnitId)) {
+      setSelectedPpdbUnitIds((prev) =>
+        prev.includes(preselectUnitId) ? prev : [...prev, preselectUnitId]
+      );
+    } else if (selectedPpdbUnitIds.length === 0 && openPpdbUnits[0]?.unitId) {
+      setSelectedPpdbUnitIds([openPpdbUnits[0].unitId]);
+    }
+    setPpdbModalOpen(true);
+  };
+
+  const validatePpdbStep = (step: 1 | 2 | 3): string | null => {
+    if (step === 1) {
+      if (!hasAnyOpenPpdb) {
+        return 'Pendaftaran siswa/santri baru saat ini belum dibuka oleh unit lembaga mana pun.';
+      }
+      const validSelectedIds = selectedPpdbUnitIds.filter((id) => openPpdbUnitIdsSet.has(id));
+      if (validSelectedIds.length === 0) {
+        return 'Pilih minimal satu lembaga aktif yang ingin dimasuki calon siswa/santri.';
+      }
+      return null;
+    }
+    if (step === 2) {
+      if (!studentFullName.trim() || !birthPlace.trim() || !birthDate) {
+        return 'Nama lengkap, tempat lahir, dan tanggal lahir calon siswa/santri wajib diisi.';
+      }
+      if (
+        !regionAddress.provinceName ||
+        !regionAddress.regencyName ||
+        !regionAddress.districtName ||
+        !regionAddress.villageName ||
+        !regionAddress.addressDetail?.trim()
+      ) {
+        return 'Alamat lengkap wajib memilih Provinsi, Kabupaten/Kota, Kecamatan, Desa/Kelurahan, dan detail jalan/RT/RW.';
+      }
+      return null;
+    }
+    if (step === 3) {
+      const checkParent = (p: ParentPersonIdentity, label: string): string | null => {
+        if (!p.fullName.trim() || !p.birthPlace.trim() || !p.birthDate) {
+          return `Nama lengkap, tempat lahir, dan tanggal lahir ${label} wajib diisi.`;
+        }
+        const cleanNik = p.nik.replace(/\s+/g, '').trim();
+        if (p.lifeStatus === 'Masih Hidup') {
+          if (!/^\d{16}$/.test(cleanNik)) {
+            return `NIK ${label} wajib diisi 16 digit angka sesuai KK/KTP.`;
+          }
+          if (!p.occupation.trim() || !p.monthlyIncome.trim()) {
+            return `Pekerjaan dan penghasilan ${label} wajib diisi.`;
+          }
+        } else if (cleanNik && !/^\d{16}$/.test(cleanNik)) {
+          return `NIK ${label} harus 16 digit angka jika diisi.`;
+        }
+        return null;
+      };
+
+      const errFather = checkParent(fatherData, 'Ayah Kandung');
+      if (errFather) return errFather;
+
+      const errMother = checkParent(motherData, 'Ibu Kandung');
+      if (errMother) return errMother;
+
+      if (guardianSource === 'SAMA_AYAH' && fatherData.lifeStatus === 'Sudah Meninggal') {
+        return 'Wali tidak dapat disamakan dengan Ayah karena berstatus Sudah Meninggal. Silakan pilih Wali sama dengan Ibu atau isi kolom Wali secara manual.';
+      }
+      if (guardianSource === 'SAMA_IBU' && motherData.lifeStatus === 'Sudah Meninggal') {
+        return 'Wali tidak dapat disamakan dengan Ibu karena berstatus Sudah Meninggal. Silakan pilih Wali sama dengan Ayah atau isi kolom Wali secara manual.';
+      }
+      if (guardianSource === 'LAINNYA') {
+        const errGuardian = checkParent(manualGuardianData, 'Wali');
+        if (errGuardian) return errGuardian;
+        if (manualGuardianData.lifeStatus === 'Sudah Meninggal') {
+          return 'Status Wali harus Masih Hidup sebagai penanggung jawab aktif calon siswa.';
+        }
+      }
+
+      if (!guardianPhone.trim()) {
+        return 'Nomor WhatsApp/telepon aktif orang tua/wali wajib diisi.';
+      }
+      return null;
+    }
+    return null;
+  };
+
+  const handleNextPpdbStep = () => {
+    setPpdbError('');
+    if (ppdbStep < 4) {
+      const err = validatePpdbStep(ppdbStep as 1 | 2 | 3);
+      if (err) {
+        setPpdbError(err);
+        return;
+      }
+      setPpdbStep((prev) => (prev < 4 ? ((prev + 1) as 1 | 2 | 3 | 4) : prev));
+    }
+  };
+
+  const handleSelectPpdbFile = (docType: PpdbDocumentType, file: File | null) => {
+    setPpdbError('');
+    if (!file) {
+      setUploadedDocs((prev) => ({ ...prev, [docType]: undefined }));
+      return;
+    }
+    const allowedMimes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedMimes.includes(file.type.toLowerCase())) {
+      setPpdbError(`Format file ${docType} harus PDF, JPG, PNG, atau WEBP.`);
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setPpdbError(`Ukuran file ${docType} melebihi batas maksimal 2 MB.`);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = result.includes(',') ? result.split(',')[1] : result;
+      if (!base64) {
+        setPpdbError(`Gagal membaca isi file ${docType}.`);
+        return;
+      }
+      setUploadedDocs((prev) => ({
+        ...prev,
+        [docType]: {
+          docType,
+          fileName: file.name,
+          mimeType: file.type.toLowerCase(),
+          dataBase64: base64,
+          sizeBytes: file.size,
+        },
+      }));
+    };
+    reader.onerror = () => {
+      setPpdbError(`Gagal membaca file ${docType}.`);
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Contact / Inquiry Form State
   const [senderName, setSenderName] = useState('');
@@ -54,6 +381,106 @@ export function WebsiteLandingView({
   const totalBeneficiaries = units.reduce((acc, u) => acc + u.beneficiariesCount, 0);
   const totalBudget = units.reduce((acc, u) => acc + u.annualBudget, 0);
   const activeYears = Math.max(1, new Date().getFullYear() - foundation.establishedYear);
+
+  const handlePpdbSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPpdbError('');
+    setPpdbReceipt(null);
+
+    for (const stepNum of [1, 2, 3] as const) {
+      const err = validatePpdbStep(stepNum);
+      if (err) {
+        setPpdbStep(stepNum);
+        setPpdbError(err);
+        return;
+      }
+    }
+
+    const validSelectedIds = selectedPpdbUnitIds.filter((id) => openPpdbUnitIdsSet.has(id));
+    const docsPayload: PpdbDocumentUploadPayload[] = Object.values(uploadedDocs)
+      .filter((item): item is PpdbDocumentUploadPayload & { sizeBytes: number } => Boolean(item))
+      .map(({ sizeBytes: _omit, ...payload }) => payload);
+
+    setSubmittingPpdb(true);
+    try {
+      const sanitizeParent = (p: ParentPersonIdentity): ParentPersonIdentity => ({
+        fullName: p.fullName.trim(),
+        birthPlace: p.birthPlace.trim(),
+        birthDate: p.birthDate,
+        nik: p.nik.replace(/\s+/g, '').trim(),
+        lifeStatus: p.lifeStatus,
+        occupation: p.lifeStatus === 'Sudah Meninggal' ? p.occupation.trim() || '-' : p.occupation.trim(),
+        monthlyIncome:
+          p.lifeStatus === 'Sudah Meninggal'
+            ? p.monthlyIncome.trim() || 'Tidak Berpenghasilan'
+            : p.monthlyIncome.trim(),
+      });
+
+      const cleanFather = sanitizeParent(fatherData);
+      const cleanMother = sanitizeParent(motherData);
+      const cleanManualGuardian =
+        guardianSource === 'LAINNYA' ? sanitizeParent(manualGuardianData) : undefined;
+
+      const res = await api.submitPublicPpdb({
+        unitId: validSelectedIds[0],
+        unitIds: validSelectedIds,
+        fullName: studentFullName.trim(),
+        gender: studentGender,
+        birthPlace: birthPlace.trim(),
+        birthDate,
+        previousSchool: previousSchool.trim(),
+        targetProgram: targetProgram.trim(),
+        father: cleanFather,
+        mother: cleanMother,
+        guardianSource,
+        guardian: cleanManualGuardian,
+        guardianPhone: guardianPhone.trim(),
+        provinceCode: regionAddress.provinceCode,
+        provinceName: regionAddress.provinceName,
+        regencyCode: regionAddress.regencyCode,
+        regencyName: regionAddress.regencyName,
+        districtCode: regionAddress.districtCode,
+        districtName: regionAddress.districtName,
+        villageCode: regionAddress.villageCode,
+        villageName: regionAddress.villageName,
+        addressDetail: (regionAddress.addressDetail || '').trim(),
+        notes: ppdbNotes.trim() || undefined,
+        documents: docsPayload,
+      });
+      setPpdbReceipt({
+        registrationNumber: res.registrationNumber,
+        unitNames:
+          Array.isArray(res.unitNames) && res.unitNames.length > 0
+            ? res.unitNames
+            : [res.unitName],
+        status: res.status,
+        slip: res.slip,
+      });
+      setStudentFullName('');
+      setBirthPlace('');
+      setBirthDate('');
+      setPreviousSchool('');
+      setTargetProgram('');
+      setFatherData({ ...EMPTY_PARENT_IDENTITY });
+      setMotherData({ ...EMPTY_PARENT_IDENTITY });
+      setGuardianSource('SAMA_AYAH');
+      setManualGuardianData({ ...EMPTY_PARENT_IDENTITY });
+      setGuardianPhone('');
+      setRegionAddress(EMPTY_REGION_SELECTION);
+      setPpdbNotes('');
+      setUploadedDocs({
+        'Kartu Keluarga (KK)': undefined,
+        'Akta Kelahiran': undefined,
+        'Pas Foto': undefined,
+        'Ijazah / SKL': undefined,
+      });
+      setPpdbStep(1);
+    } catch (err) {
+      setPpdbError(err instanceof Error ? err.message : 'Gagal mengirim formulir pendaftaran.');
+    } finally {
+      setSubmittingPpdb(false);
+    }
+  };
 
   const handleInquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,8 +509,156 @@ export function WebsiteLandingView({
     }
   };
 
+  const renderParentSectionFields = (
+    title: string,
+    person: ParentPersonIdentity,
+    onUpdate: (next: ParentPersonIdentity) => void,
+    allowDeceased = true
+  ) => {
+    const isDeceased = person.lifeStatus === 'Sudah Meninggal';
+    return (
+      <div className="border border-slate-200 rounded-xl p-4 bg-white space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+          <h5 className="text-xs font-semibold uppercase tracking-wider text-emerald-900">
+            {title}
+          </h5>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-slate-500">Status:</span>
+            <select
+              value={person.lifeStatus}
+              onChange={(e) => {
+                const nextStatus = e.target.value as ParentLifeStatus;
+                onUpdate({
+                  ...person,
+                  lifeStatus: nextStatus,
+                  occupation:
+                    nextStatus === 'Sudah Meninggal' && !person.occupation ? '-' : person.occupation,
+                  monthlyIncome:
+                    nextStatus === 'Sudah Meninggal'
+                      ? 'Tidak Berpenghasilan'
+                      : person.monthlyIncome,
+                });
+              }}
+              className="px-2.5 py-1 text-xs bg-stone-50 border border-slate-300 rounded-lg text-slate-900 font-medium"
+            >
+              <option value="Masih Hidup">Masih Hidup</option>
+              {allowDeceased && <option value="Sudah Meninggal">Sudah Meninggal</option>}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Nama Lengkap <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="text"
+              value={person.fullName}
+              onChange={(e) => onUpdate({ ...person, fullName: e.target.value })}
+              placeholder={`Nama lengkap ${title}`}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              NIK (16 Digit){' '}
+              {!isDeceased ? (
+                <span className="text-rose-600">*</span>
+              ) : (
+                <span className="text-slate-400 font-normal">(Opsional)</span>
+              )}
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={16}
+              value={person.nik}
+              onChange={(e) =>
+                onUpdate({ ...person, nik: e.target.value.replace(/\D/g, '').slice(0, 16) })
+              }
+              placeholder="16 digit NIK sesuai KK/KTP"
+              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+              required={!isDeceased}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Tempat Lahir <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="text"
+              value={person.birthPlace}
+              onChange={(e) => onUpdate({ ...person, birthPlace: e.target.value })}
+              placeholder="Kota / Kabupaten lahir"
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Tanggal Lahir <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="date"
+              value={person.birthDate}
+              onChange={(e) => onUpdate({ ...person, birthDate: e.target.value })}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+              required
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Pekerjaan {!isDeceased && <span className="text-rose-600">*</span>}
+            </label>
+            <input
+              type="text"
+              value={person.occupation}
+              disabled={isDeceased}
+              onChange={(e) => onUpdate({ ...person, occupation: e.target.value })}
+              placeholder={isDeceased ? 'Tidak aktif' : 'Contoh: Guru, Wiraswasta, Petani, IRT'}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 disabled:bg-stone-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+              required={!isDeceased}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Penghasilan per Bulan {!isDeceased && <span className="text-rose-600">*</span>}
+            </label>
+            <select
+              value={person.monthlyIncome}
+              disabled={isDeceased}
+              onChange={(e) => onUpdate({ ...person, monthlyIncome: e.target.value })}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 disabled:bg-stone-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+              required={!isDeceased}
+            >
+              <option value="">-- Pilih Kisaran Penghasilan --</option>
+              {INCOME_BRACKETS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="min-h-screen bg-[#fbf9f4] text-slate-900 flex flex-col">
+    <>
+    <div
+      className={`min-h-screen bg-[#fbf9f4] text-slate-900 flex flex-col ${
+        printSlip ? 'print:hidden' : ''
+      }`}
+    >
       <div className="h-1.5 w-full islamic-lattice-strip" aria-hidden="true" />
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-stone-200">
@@ -122,10 +697,10 @@ export function WebsiteLandingView({
               Unit Kerja
             </a>
             <a
-              href="#program"
+              href="#ppdb"
               className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Program
+              PPDB
             </a>
             <a
               href="#kontak"
@@ -186,21 +761,21 @@ export function WebsiteLandingView({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 pt-4 border-t border-stone-200">
-                <a
-                  href="#unit-kerja"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-emerald-900 rounded-lg hover:bg-emerald-950 transition-colors whitespace-nowrap shrink-0"
-                >
-                  <span>Jelajahi Unit Kerja</span>
-                  <ArrowRight className="w-4 h-4" />
-                </a>
+              <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-stone-200">
                 <button
                   type="button"
-                  onClick={currentUser ? onOpenDashboard : onOpenLogin}
+                  onClick={() => openPpdbPopup()}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-emerald-900 rounded-lg hover:bg-emerald-950 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>Pendaftaran Siswa/Santri Baru</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <a
+                  href="#unit-kerja"
                   className="px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors whitespace-nowrap shrink-0"
                 >
-                  {currentUser ? 'Masuk Ruang Kerja' : 'Portal Pengurus Yayasan & Unit'}
-                </button>
+                  Jelajahi Unit Kerja
+                </a>
               </div>
             </div>
 
@@ -518,7 +1093,272 @@ export function WebsiteLandingView({
           </div>
         </section>
 
-        {/* Section 5: Form Hubungi Yayasan / Unit & Dewan Pengurus */}
+        {/* Section 5: Pendaftaran Siswa / Santri Baru (PPDB) */}
+        <section id="ppdb" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 pt-14 pb-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-6 space-y-5">
+              <div>
+                <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
+                  Penerimaan Peserta Didik Baru
+                </p>
+                <h2
+                  className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  Pendaftaran Siswa &amp; Santri Baru (PPDB)
+                </h2>
+                <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
+                  Calon siswa atau santri dapat mendaftar melalui formulir popup dan bebas memilih
+                  satu atau beberapa lembaga sekaligus di bawah naungan {foundation.name} (Formal,
+                  Non Formal, Extrakurikuler, maupun Organisasi), atau mengosongkan kategori yang
+                  tidak diikuti.
+                </p>
+              </div>
+
+              {/* Global PPDB Activation Status & Popup Trigger Card */}
+              <div
+                className={`border rounded-xl p-5 space-y-4 ${
+                  hasAnyOpenPpdb
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : 'bg-amber-50/80 border-amber-200'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  {hasAnyOpenPpdb ? (
+                    <ClipboardCheck className="w-5 h-5 text-emerald-800 shrink-0 mt-0.5" />
+                  ) : (
+                    <Lock className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    <p
+                      className={`text-sm font-semibold ${
+                        hasAnyOpenPpdb ? 'text-emerald-950' : 'text-amber-950'
+                      }`}
+                    >
+                      {hasAnyOpenPpdb
+                        ? `PPDB Aktif (${openPpdbUnits.length} Lembaga Membuka Pendaftaran)`
+                        : 'PPDB Saat Ini Belum Dibuka'}
+                    </p>
+                    <p
+                      className={`text-xs mt-1 leading-relaxed ${
+                        hasAnyOpenPpdb ? 'text-emerald-900' : 'text-amber-900'
+                      }`}
+                    >
+                      {hasAnyOpenPpdb
+                        ? 'Klik tombol di bawah untuk membuka formulir pendaftaran popup. Anda dapat mencentang kombinasi lembaga Formal, Non Formal, Ekstrakurikuler, maupun Organisasi.'
+                        : 'Belum ada unit lembaga yang mengaktifkan PPDB. Anda tetap dapat membuka formulir pendaftaran untuk melihat daftar unit, namun tombol Daftar akan aktif setelah ada unit yang membuka PPDB.'}
+                    </p>
+                  </div>
+                </div>
+
+                {hasAnyOpenPpdb && (
+                  <div className="pt-3 border-t border-emerald-200/80 space-y-2">
+                    <p className="text-[11px] uppercase tracking-wider font-medium text-emerald-900">
+                      Lembaga yang Membuka PPDB (Klik untuk Lihat Info Panitia)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {openPpdbUnits.map((item) => {
+                        const unitObj = unitMap.get(item.unitId);
+                        if (!unitObj) return null;
+                        const active = previewPpdbUnitId === unitObj.id;
+                        return (
+                          <button
+                            key={unitObj.id}
+                            type="button"
+                            onClick={() => setPreviewPpdbUnitId(unitObj.id)}
+                            className={`px-2.5 py-1 text-xs rounded-lg border transition-colors text-left ${
+                              active
+                                ? 'bg-emerald-800 text-white border-emerald-800 font-medium'
+                                : 'bg-white text-emerald-950 border-emerald-200 hover:bg-emerald-100/60'
+                            }`}
+                          >
+                            {unitObj.name} · {unitObj.category}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-2 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => openPpdbPopup(previewPpdbUnitId)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+                  >
+                    <ClipboardCheck className="w-4 h-4" />
+                    <span>Buka Formulir Pendaftaran (PPDB)</span>
+                  </button>
+                  <span className="text-xs text-slate-600">
+                    {hasAnyOpenPpdb
+                      ? 'Tombol Daftar di dalam formulir sudah aktif.'
+                      : 'Tombol Daftar nonaktif hingga ada unit membuka PPDB.'}
+                  </span>
+                </div>
+              </div>
+
+              {ppdbReceipt && (
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex flex-wrap items-start justify-between gap-3 text-sm text-emerald-950">
+                  <div className="flex items-start gap-3">
+                    <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-800" />
+                    <div className="space-y-1">
+                      <p className="font-semibold">Bukti Pendaftaran PPDB Terkirim</p>
+                      <p className="text-xs text-emerald-900">
+                        Nomor Pendaftaran:{' '}
+                        <span className="font-mono font-semibold">
+                          {ppdbReceipt.registrationNumber}
+                        </span>
+                      </p>
+                      <p className="text-xs text-emerald-900">
+                        Lembaga Pilihan:{' '}
+                        <span className="font-medium">{ppdbReceipt.unitNames.join(', ')}</span>
+                      </p>
+                      <p className="text-xs text-emerald-800">
+                        Status saat ini: <span className="font-medium">{ppdbReceipt.status}</span>.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPrintSlip(ppdbReceipt.slip)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors shrink-0"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Cetak Bukti Pendaftaran</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Right Column: Selected Unit PPDB Info, Multi-Category Guide & Panitia PPDB */}
+            <div className="lg:col-span-6 space-y-5">
+              {previewPpdbUnit && previewPpdbConfig && (
+                <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium">
+                        Informasi Lembaga &amp; Panitia PPDB
+                      </p>
+                      <h3 className="text-base font-semibold text-slate-900 mt-0.5">
+                        {previewPpdbUnit.name}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Kategori: {previewPpdbUnit.category}
+                        {previewPpdbUnit.unitType ? ` · ${previewPpdbUnit.unitType}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {units.length > 1 && (
+                        <select
+                          aria-label="Pilih unit untuk melihat info panitia PPDB"
+                          value={previewPpdbUnitId}
+                          onChange={(e) => setPreviewPpdbUnitId(e.target.value)}
+                          className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
+                        >
+                          {units.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <span
+                        className={`text-xs font-medium shrink-0 ${
+                          previewPpdbConfig.isOpen ? 'text-emerald-800' : 'text-slate-500'
+                        }`}
+                      >
+                        {previewPpdbConfig.isOpen ? 'PPDB Dibuka' : 'PPDB Ditutup'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-200 text-xs">
+                    <div>
+                      <span className="text-slate-500 block">Tahun Ajaran</span>
+                      <span className="font-medium text-slate-900 mt-0.5 block">
+                        {previewPpdbConfig.academicYearLabel || '2026/2027'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Kuota Penerimaan</span>
+                      <span className="font-medium text-slate-900 mt-0.5 block tabular-nums">
+                        {formatNumberID(previewPpdbConfig.quota)} Siswa/Santri
+                      </span>
+                    </div>
+                    <div className="col-span-2">
+                      <span className="text-slate-500 flex items-center gap-1.5">
+                        <CalendarDays className="w-3.5 h-3.5 text-emerald-800" />
+                        Gelombang / Jadwal
+                      </span>
+                      <span className="font-medium text-slate-900 mt-0.5 block">
+                        {previewPpdbConfig.periodLabel || 'Menunggu pengumuman unit'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {previewPpdbConfig.requirementsNote && (
+                    <p className="text-xs text-slate-600 leading-relaxed pt-3 border-t border-slate-200">
+                      {previewPpdbConfig.requirementsNote}
+                    </p>
+                  )}
+
+                  <div className="pt-3 border-t border-slate-200">
+                    <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium flex items-center gap-1.5 mb-2">
+                      <Users className="w-3.5 h-3.5 text-emerald-800" />
+                      Panitia PPDB Unit ({previewPpdbConfig.committee.length})
+                    </p>
+                    {previewPpdbConfig.committee.length > 0 ? (
+                      <div className="divide-y divide-slate-200">
+                        {previewPpdbConfig.committee.map((member) => {
+                          const roleText =
+                            member.ppdbRoles && member.ppdbRoles.length > 0
+                              ? member.ppdbRoles.join(' · ')
+                              : member.ppdbRole || 'Panitia PPDB';
+                          return (
+                            <div
+                              key={member.id}
+                              className="py-2 first:pt-0 last:pb-0 flex items-start justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-900 truncate">
+                                  {member.fullName}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {member.roleLabel}
+                                </p>
+                              </div>
+                              <span className="shrink-0 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-medium text-right">
+                                {roleText}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        Panitia PPDB belum ditetapkan oleh Pengurus Unit.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-900">
+                  Pendaftaran Lintas Program untuk Satu Siswa / Santri
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Satu calon siswa dapat memilih beberapa lembaga secara bersamaan maupun
+                  melewatkan kategori tertentu, misalnya bersekolah Formal di SMP/MTs sekaligus
+                  mengikuti pendidikan Non Formal (TPQ/Madin Ula), kegiatan Ekstrakurikuler, dan
+                  Organisasi santri.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 6: Form Hubungi Yayasan / Unit & Dewan Pengurus */}
         <section id="kontak" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-14">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-5 space-y-6">
@@ -805,17 +1645,30 @@ export function WebsiteLandingView({
               </div>
             </div>
 
-            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-              <a
-                href="#kontak"
-                onClick={() => {
-                  setTargetUnitId(activeUnitDetail.id);
-                  setActiveUnitDetail(null);
-                }}
-                className="text-xs font-medium text-emerald-800 hover:underline"
-              >
-                Hubungi Unit Ini →
-              </a>
+            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-4">
+                <a
+                  href="#kontak"
+                  onClick={() => {
+                    setTargetUnitId(activeUnitDetail.id);
+                    setActiveUnitDetail(null);
+                  }}
+                  className="text-xs font-medium text-emerald-800 hover:underline"
+                >
+                  Hubungi Unit Ini →
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = activeUnitDetail.id;
+                    setActiveUnitDetail(null);
+                    openPpdbPopup(id);
+                  }}
+                  className="text-xs font-medium text-emerald-900 hover:underline"
+                >
+                  Daftar PPDB →
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setActiveUnitDetail(null)}
@@ -827,6 +1680,680 @@ export function WebsiteLandingView({
           </div>
         </div>
       )}
+
+      {/* Popup Modal: Formulir 4-Tahap Pendaftaran Siswa / Santri Baru (PPDB) */}
+      {ppdbModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ppdb-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setPpdbModalOpen(false);
+            }
+          }}
+        >
+          <div className="w-full max-w-3xl bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xl max-h-[92vh] flex flex-col">
+            {/* Modal Header */}
+            <div className="px-6 py-4 border-b border-slate-200 bg-[#fbf9f4] flex items-start justify-between gap-4 shrink-0">
+              <div>
+                <p className="text-[11px] uppercase tracking-wider text-emerald-800 font-semibold">
+                  Penerimaan Peserta Didik &amp; Santri Baru
+                </p>
+                <h3
+                  id="ppdb-modal-title"
+                  className="text-xl font-semibold text-slate-900 mt-0.5"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  Formulir Pendaftaran Calon Siswa / Santri Baru
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Lengkapi 4 tahapan pendaftaran berikut secara berurutan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPpdbModalOpen(false)}
+                className="p-2 -mr-2 text-slate-400 hover:text-slate-800 rounded-lg"
+                aria-label="Tutup formulir PPDB"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* 4-Stage Stepper Bar */}
+            <div className="px-6 py-3 border-b border-slate-200 bg-white shrink-0">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(
+                  [
+                    { step: 1 as const, label: 'Pemilihan Lembaga' },
+                    { step: 2 as const, label: 'Pengisian Identitas' },
+                    { step: 3 as const, label: 'Identitas Orang Tua/Wali' },
+                    { step: 4 as const, label: 'Upload Dokumen' },
+                  ] as const
+                ).map((item) => {
+                  const isCurrent = ppdbStep === item.step;
+                  const isCompleted = ppdbStep > item.step;
+                  return (
+                    <button
+                      key={item.step}
+                      type="button"
+                      onClick={() => {
+                        if (item.step < ppdbStep) {
+                          setPpdbError('');
+                          setPpdbStep(item.step);
+                        }
+                      }}
+                      disabled={item.step > ppdbStep}
+                      className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-left text-xs transition-colors ${
+                        isCurrent
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-semibold'
+                          : isCompleted
+                            ? 'bg-white border-emerald-200 text-emerald-800 hover:bg-emerald-50/40 cursor-pointer'
+                            : 'bg-slate-50 border-slate-200 text-slate-400 cursor-default'
+                      }`}
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-mono shrink-0 ${
+                          isCurrent
+                            ? 'bg-emerald-800 text-white'
+                            : isCompleted
+                              ? 'bg-emerald-100 text-emerald-900'
+                              : 'bg-slate-200 text-slate-500'
+                        }`}
+                      >
+                        {item.step}
+                      </span>
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-6 overflow-y-auto space-y-5 flex-1">
+              {!hasAnyOpenPpdb && (
+                <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-3 text-xs text-amber-950">
+                  <Lock className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">PPDB Belum Dibuka oleh Unit Mana Pun</p>
+                    <p className="text-amber-900 mt-0.5">
+                      Saat ini belum ada unit lembaga yang mengaktifkan PPDB. Tombol{' '}
+                      <strong>Daftar Sekarang</strong> dinonaktifkan otomatis hingga ada minimal
+                      satu unit yang membuka PPDB.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {ppdbReceipt && (
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg flex flex-wrap items-start justify-between gap-3 text-sm text-emerald-950">
+                  <div className="flex items-start gap-3">
+                    <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-800" />
+                    <div className="space-y-1">
+                      <p className="font-semibold">Pendaftaran PPDB Berhasil Dikirim</p>
+                      <p className="text-xs text-emerald-900">
+                        Nomor Pendaftaran:{' '}
+                        <span className="font-mono font-semibold">
+                          {ppdbReceipt.registrationNumber}
+                        </span>
+                      </p>
+                      <p className="text-xs text-emerald-900">
+                        Lembaga Pilihan:{' '}
+                        <span className="font-medium">{ppdbReceipt.unitNames.join(', ')}</span>
+                      </p>
+                      <p className="text-xs text-emerald-800">
+                        Status saat ini: <span className="font-medium">{ppdbReceipt.status}</span>.
+                        Cetak bukti pendaftaran di samping untuk verifikasi Bendahara &amp; Tim
+                        Verifikasi PPDB unit.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPrintSlip(ppdbReceipt.slip)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Cetak Bukti Pendaftaran</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPpdbReceipt(null)}
+                      className="text-xs font-medium text-emerald-800 hover:underline px-2 py-1"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {ppdbError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+                  {ppdbError}
+                </div>
+              )}
+
+              <form id="ppdb-popup-form" onSubmit={handlePpdbSubmit} className="space-y-5">
+                {/* Tahap 1: Pemilihan Lembaga (List hanya unit yang mengaktifkan PPDB) */}
+                {ppdbStep === 1 && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-sm font-semibold text-slate-900">
+                          Tahap 1 — Pilih Lembaga / Unit yang Dibuka <span className="text-rose-600">*</span>
+                        </h4>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Daftar di bawah hanya menampilkan lembaga yang sedang mengaktifkan PPDB.
+                          Anda dapat memilih satu atau beberapa lembaga sekaligus.
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-emerald-900 tabular-nums">
+                        {selectedPpdbUnitIds.length} lembaga dipilih
+                      </span>
+                    </div>
+
+                    {activePpdbUnits.length === 0 ? (
+                      <div className="p-6 text-center bg-stone-50 border border-stone-200 rounded-xl text-xs text-slate-500">
+                        Belum ada unit lembaga yang mengaktifkan PPDB saat ini.
+                      </div>
+                    ) : (
+                      <div className="border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
+                        {activePpdbUnits.map((u) => {
+                          const cfg = ppdbByUnitId.get(u.id);
+                          const checked = selectedPpdbUnitIds.includes(u.id);
+                          return (
+                            <label
+                              key={u.id}
+                              className={`flex items-start gap-3 p-4 cursor-pointer transition-colors ${
+                                checked ? 'bg-emerald-50/70' : 'hover:bg-stone-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => togglePpdbUnit(u.id)}
+                                className="mt-1 rounded border-slate-300 text-emerald-800 focus:ring-emerald-800"
+                              />
+                              <div className="flex-1 min-w-0">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="text-sm font-semibold text-slate-900">{u.name}</p>
+                                  <span className="text-[11px] font-medium text-emerald-800">
+                                    {u.category}
+                                    {u.unitType ? ` · ${u.unitType.split(' (')[0]}` : ''}
+                                  </span>
+                                </div>
+                                {cfg && (
+                                  <p className="text-xs text-slate-500 mt-1">
+                                    TA {cfg.academicYearLabel || '2026/2027'} ·{' '}
+                                    {cfg.periodLabel || 'PPDB Aktif'} · Kuota{' '}
+                                    {formatNumberID(cfg.quota)} siswa/santri
+                                  </p>
+                                )}
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Jenjang / Kelas / Program yang Dituju (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={targetProgram}
+                        onChange={(e) => setTargetProgram(e.target.value)}
+                        placeholder="Contoh: Kelas 1 SD/MI + TPQ Sore & Madin Ula"
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Tahap 2: Pengisian Identitas & Alamat Bertingkat (Provinsi -> Kab -> Kec -> Desa) */}
+                {ppdbStep === 2 && (
+                  <div className="space-y-4">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        Tahap 2 — Identitas Calon Siswa / Santri &amp; Alamat Wilayah
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Lengkapi biodata calon peserta didik beserta pemilihan Provinsi,
+                        Kabupaten/Kota, Kecamatan, dan Desa/Kelurahan.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                          Nama Lengkap Calon Siswa / Santri <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={studentFullName}
+                          onChange={(e) => setStudentFullName(e.target.value)}
+                          placeholder="Contoh: Ahmad Zayd Al-Farisi"
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                          Jenis Kelamin <span className="text-rose-600">*</span>
+                        </label>
+                        <select
+                          value={studentGender}
+                          onChange={(e) =>
+                            setStudentGender(
+                              e.target.value === 'Perempuan' ? 'Perempuan' : 'Laki-laki'
+                            )
+                          }
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                        >
+                          <option value="Laki-laki">Laki-laki</option>
+                          <option value="Perempuan">Perempuan</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                          Tempat Lahir <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={birthPlace}
+                          onChange={(e) => setBirthPlace(e.target.value)}
+                          placeholder="Contoh: Jakarta"
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                          Tanggal Lahir <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="date"
+                          value={birthDate}
+                          onChange={(e) => setBirthDate(e.target.value)}
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Asal Sekolah / TK / TPQ Sebelumnya
+                      </label>
+                      <input
+                        type="text"
+                        value={previousSchool}
+                        onChange={(e) => setPreviousSchool(e.target.value)}
+                        placeholder="Contoh: TK Islam Al-Falah"
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                      />
+                    </div>
+
+                    <div className="border border-slate-200 rounded-xl p-4 bg-stone-50/60 space-y-3">
+                      <p className="text-xs font-semibold text-slate-900">
+                        Alamat Domisili (Provinsi, Kabupaten/Kota, Kecamatan, Desa/Kelurahan){' '}
+                        <span className="text-rose-600">*</span>
+                      </p>
+                      <RegionSelector
+                        value={regionAddress}
+                        onChange={setRegionAddress}
+                        maxLevel="village"
+                        showAddressDetail
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Catatan Tambahan / Hafalan / Kebutuhan Khusus (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={ppdbNotes}
+                        onChange={(e) => setPpdbNotes(e.target.value)}
+                        placeholder="Contoh: Sudah hafal Juz 30 atau prestasi akademik"
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Tahap 3: Identitas Orang Tua (Ayah, Ibu) & Wali dalam Satu Form */}
+                {ppdbStep === 3 && (
+                  <div className="space-y-4">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        Tahap 3 — Identitas Orang Tua (Ayah &amp; Ibu) serta Wali
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Lengkapi identitas Ayah dan Ibu dalam satu formulir. Pada bagian Wali,
+                        gunakan tombol cepat jika Wali sama dengan Ayah atau Ibu, atau isi manual
+                        jika Wali berbeda.
+                      </p>
+                    </div>
+
+                    {renderParentSectionFields('Ayah Kandung', fatherData, setFatherData, true)}
+
+                    {renderParentSectionFields('Ibu Kandung', motherData, setMotherData, true)}
+
+                    {/* Bagian Wali dengan Tombol Wali sama dengan Ayah / Ibu */}
+                    <div className="border border-emerald-200 rounded-xl p-4 bg-emerald-50/40 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h5 className="text-xs font-semibold uppercase tracking-wider text-emerald-950">
+                            Identitas Wali Penanggung Jawab
+                          </h5>
+                          <p className="text-[11px] text-slate-600">
+                            Pilih sumber data wali di bawah ini atau isi manual apabila wali bukan
+                            Ayah/Ibu kandung.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={fatherData.lifeStatus === 'Sudah Meninggal'}
+                            onClick={() => setGuardianSource('SAMA_AYAH')}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                              guardianSource === 'SAMA_AYAH'
+                                ? 'bg-emerald-800 text-white border-emerald-800'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed'
+                            }`}
+                          >
+                            Wali sama dengan Ayah
+                          </button>
+                          <button
+                            type="button"
+                            disabled={motherData.lifeStatus === 'Sudah Meninggal'}
+                            onClick={() => setGuardianSource('SAMA_IBU')}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                              guardianSource === 'SAMA_IBU'
+                                ? 'bg-emerald-800 text-white border-emerald-800'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed'
+                            }`}
+                          >
+                            Wali sama dengan Ibu
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setGuardianSource('LAINNYA')}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                              guardianSource === 'LAINNYA'
+                                ? 'bg-emerald-800 text-white border-emerald-800'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-stone-50'
+                            }`}
+                          >
+                            Wali Lainnya (Isi Kolom Wali)
+                          </button>
+                        </div>
+                      </div>
+
+                      {guardianSource === 'LAINNYA' ? (
+                        renderParentSectionFields(
+                          'Wali Calon Siswa',
+                          manualGuardianData,
+                          setManualGuardianData,
+                          false
+                        )
+                      ) : (
+                        <div className="p-3.5 bg-white border border-emerald-200 rounded-lg text-xs space-y-1">
+                          <p className="font-semibold text-emerald-900">
+                            Data Wali disamakan dengan{' '}
+                            {guardianSource === 'SAMA_AYAH' ? 'Ayah Kandung' : 'Ibu Kandung'}:
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-slate-700 pt-1">
+                            <p>
+                              Nama:{' '}
+                              <strong className="text-slate-900">
+                                {effectiveGuardian.fullName || '(belum diisi di atas)'}
+                              </strong>
+                            </p>
+                            <p>
+                              NIK:{' '}
+                              <span className="font-mono">
+                                {effectiveGuardian.nik || '(belum diisi)'}
+                              </span>
+                            </p>
+                            <p>
+                              TTL: {effectiveGuardian.birthPlace || '-'},{' '}
+                              {effectiveGuardian.birthDate || '-'}
+                            </p>
+                            <p>
+                              Pekerjaan &amp; Penghasilan:{' '}
+                              {effectiveGuardian.occupation || '-'} (
+                              {effectiveGuardian.monthlyIncome || '-'})
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                          No. WhatsApp / Telepon Aktif Orang Tua / Wali{' '}
+                          <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={guardianPhone}
+                          onChange={(e) => setGuardianPhone(e.target.value)}
+                          placeholder="0812-xxxx-xxxx"
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                          required
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Tahap 4: Upload Dokumen */}
+                {ppdbStep === 4 && (
+                  <div className="space-y-4">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        Tahap 4 — Upload Dokumen Persyaratan &amp; Konfirmasi
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Unggah berkas pendukung dalam format PDF, JPG, PNG, atau WEBP (maksimal 2 MB
+                        per file).
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {PPDB_DOC_SLOTS.map((slot) => {
+                        const uploaded = uploadedDocs[slot.docType];
+                        return (
+                          <div
+                            key={slot.docType}
+                            className="border border-slate-200 rounded-xl p-3.5 bg-white space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-semibold text-slate-900">
+                                  {slot.docType}
+                                </p>
+                                <p className="text-[11px] text-slate-500">{slot.hint}</p>
+                              </div>
+                              {uploaded && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectPpdbFile(slot.docType, null)}
+                                  className="text-[11px] text-rose-700 hover:underline shrink-0"
+                                >
+                                  Hapus
+                                </button>
+                              )}
+                            </div>
+
+                            {uploaded ? (
+                              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-950">
+                                <FileText className="w-4 h-4 text-emerald-800 shrink-0" />
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-medium truncate">{uploaded.fileName}</p>
+                                  <p className="text-[11px] text-emerald-800 tabular-nums">
+                                    {Math.max(1, Math.round(uploaded.sizeBytes / 1024))} KB
+                                  </p>
+                                </div>
+                              </div>
+                            ) : (
+                              <label className="flex items-center justify-center gap-2 px-3 py-2.5 border border-dashed border-slate-300 rounded-lg text-xs font-medium text-slate-700 hover:bg-stone-50 cursor-pointer transition-colors">
+                                <Upload className="w-3.5 h-3.5 text-emerald-800" />
+                                <span>Pilih File</span>
+                                <input
+                                  type="file"
+                                  accept=".pdf,.jpg,.jpeg,.png,.webp"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0] || null;
+                                    handleSelectPpdbFile(slot.docType, f);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Ringkasan Pendaftaran */}
+                    <div className="border border-slate-200 rounded-xl p-4 bg-stone-50/70 space-y-1.5 text-xs">
+                      <p className="font-semibold text-slate-900">Ringkasan Data Pendaftar</p>
+                      <p className="text-slate-600">
+                        Lembaga:{' '}
+                        <span className="font-medium text-slate-900">
+                          {selectedPpdbUnitIds
+                            .map((id) => unitMap.get(id)?.name || id)
+                            .join(', ') || '-'}
+                        </span>
+                      </p>
+                      <p className="text-slate-600">
+                        Calon Siswa:{' '}
+                        <span className="font-medium text-slate-900">{studentFullName || '-'}</span>{' '}
+                        ({studentGender})
+                      </p>
+                      <p className="text-slate-600">
+                        Wilayah Alamat:{' '}
+                        <span className="font-medium text-slate-900">
+                          {regionAddress.villageName
+                            ? `Desa/Kel. ${regionAddress.villageName}, Kec. ${regionAddress.districtName}, ${regionAddress.regencyName}, ${regionAddress.provinceName}`
+                            : '-'}
+                        </span>
+                      </p>
+                      <p className="text-slate-600">
+                        Ayah / Ibu:{' '}
+                        <span className="font-medium text-slate-900">
+                          {fatherData.fullName || '-'} &amp; {motherData.fullName || '-'}
+                        </span>
+                      </p>
+                      <p className="text-slate-600">
+                        Wali Penanggung Jawab:{' '}
+                        <span className="font-medium text-slate-900">
+                          {effectiveGuardian.fullName || '-'} ({effectiveGuardianRelation}) ·{' '}
+                          {guardianPhone || '-'}
+                        </span>
+                      </p>
+                      <p className="text-slate-600">
+                        Dokumen Terlampir:{' '}
+                        <span className="font-medium text-slate-900 tabular-nums">
+                          {Object.values(uploadedDocs).filter(Boolean).length} berkas
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </form>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2">
+                {ppdbStep > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPpdbError('');
+                      setPpdbStep((prev) => (prev > 1 ? ((prev - 1) as 1 | 2 | 3 | 4) : prev));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Kembali</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPpdbModalOpen(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors"
+                >
+                  Tutup
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {ppdbStep < 4 ? (
+                  <button
+                    type="button"
+                    onClick={handleNextPpdbStep}
+                    disabled={ppdbStep === 1 && (!hasAnyOpenPpdb || selectedPpdbUnitIds.length === 0)}
+                    className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <span>
+                      {ppdbStep === 1 && !hasAnyOpenPpdb
+                        ? 'Lanjut (PPDB Belum Dibuka)'
+                        : 'Lanjut ke Tahap Berikutnya'}
+                    </span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    form="ppdb-popup-form"
+                    disabled={!hasAnyOpenPpdb || selectedPpdbUnitIds.length === 0 || submittingPpdb}
+                    className="px-5 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed transition-colors"
+                  >
+                    {!hasAnyOpenPpdb
+                      ? 'Daftar (PPDB Belum Dibuka)'
+                      : selectedPpdbUnitIds.length === 0
+                        ? 'Daftar (Pilih Minimal 1 Unit)'
+                        : submittingPpdb
+                          ? 'Mengirim Pendaftaran...'
+                          : 'Daftar Sekarang'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+
+    {printSlip && (
+      <>
+        <PpdbRegistrationSlipModal
+          foundation={foundation}
+          data={{ kind: 'public', slip: printSlip }}
+          onClose={() => setPrintSlip(null)}
+        />
+        <div className="hidden print:block">
+          <PpdbRegistrationSlipSheet
+            foundation={foundation}
+            data={{ kind: 'public', slip: printSlip }}
+          />
+        </div>
+      </>
+    )}
+    </>
   );
 }
