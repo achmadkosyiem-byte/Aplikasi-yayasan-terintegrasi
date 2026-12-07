@@ -18,6 +18,7 @@ import {
   isValidRegencyCode,
 } from './server/regions.ts';
 import { initialSeedData } from './server/seed.ts';
+import { resolveWebsiteDisplayConfig } from './src/lib/websiteDefaults.ts';
 import { PPDB_COMMITTEE_ROLES } from './src/types/foundation.ts';
 import type {
   AcademicCalendarEvent,
@@ -50,6 +51,7 @@ import type {
   StructureLevel,
   StudentRecord,
   SubjectRecord,
+  TeacherLoginSummary,
   TeacherRecord,
   UnitCategory,
   UnitMember,
@@ -57,6 +59,7 @@ import type {
   UnitTransaction,
   UpdateHistoryEntry,
   UserRole,
+  WebsiteDisplayConfig,
 } from './src/types/foundation.ts';
 
 const execFileAsync = promisify(execFile);
@@ -228,6 +231,7 @@ interface StoredAccount {
   role: UserRole;
   unitId?: string;
   unitIds?: string[];
+  teacherId?: string;
   passwordSalt: string;
   passwordHash: string;
   createdAt: string;
@@ -296,6 +300,13 @@ function ensureDb(): FoundationDatabase {
       return migratedDb;
     }
     let mutated = false;
+    if (!parsed.foundation.websiteConfig) {
+      parsed.foundation = {
+        ...parsed.foundation,
+        websiteConfig: resolveWebsiteDisplayConfig(undefined),
+      };
+      mutated = true;
+    }
     if (!Array.isArray(parsed.students)) {
       parsed.students = structuredClone(initialSeedData.students);
       mutated = true;
@@ -468,9 +479,73 @@ function ensureDb(): FoundationDatabase {
       }
       return u;
     });
+    if (Array.isArray(parsed.units)) {
+      const findMatchingTeacher = (unitId: string, fullName: string): TeacherRecord | undefined => {
+        const norm = fullName.trim().toLowerCase();
+        if (!norm) return undefined;
+        return (
+          parsed.teachers.find((t) => t.unitId === unitId && t.fullName.trim().toLowerCase() === norm) ||
+          parsed.teachers.find((t) => t.fullName.trim().toLowerCase() === norm)
+        );
+      };
+
+      parsed.units = parsed.units.map((u, idx) => {
+        const existingById = u.headTeacherId
+          ? parsed.teachers.find((t) => t.id === u.headTeacherId)
+          : undefined;
+        if (existingById) {
+          if (u.headName !== existingById.fullName) {
+            mutated = true;
+            return { ...u, headName: existingById.fullName };
+          }
+          return u;
+        }
+        const matched = findMatchingTeacher(u.id, u.headName || '');
+        if (matched) {
+          mutated = true;
+          return { ...u, headTeacherId: matched.id, headName: matched.fullName };
+        }
+        if (u.headName && u.headName !== 'Belum ditentukan') {
+          const headMember = (parsed.members || []).find(
+            (m) =>
+              m.unitId === u.id &&
+              m.structureLevel === 'Kepala Unit' &&
+              m.fullName.trim().toLowerCase() === u.headName.trim().toLowerCase()
+          );
+          const seedTeacher = initialSeedData.teachers.find(
+            (t) => t.fullName.trim().toLowerCase() === u.headName.trim().toLowerCase()
+          );
+          const createdTeacher: TeacherRecord = seedTeacher
+            ? structuredClone(seedTeacher)
+            : {
+                id: `tchr-head-${u.id.replace(/[^a-zA-Z0-9-]/g, '')}`,
+                nip: `GR-${u.code.replace(/[^A-Z0-9]/g, '').slice(-3) || String(idx + 1).padStart(2, '0')}-000`,
+                fullName: u.headName.trim(),
+                unitId: u.id,
+                subject: headMember?.division || 'Pimpinan Unit & Pengajaran',
+                education: 'S1/S2',
+                email:
+                  headMember?.email ||
+                  `kepala.${u.code.toLowerCase().replace(/[^a-z0-9]/g, '')}@cendekianusantara.or.id`,
+                phone: headMember?.phone || '',
+                status: 'Aktif',
+                joinedYear: headMember?.joinedYear || u.establishedYear || new Date().getFullYear(),
+              };
+          if (!parsed.teachers.some((t) => t.id === createdTeacher.id)) {
+            parsed.teachers.unshift(createdTeacher);
+          }
+          mutated = true;
+          return { ...u, headTeacherId: createdTeacher.id, headName: createdTeacher.fullName };
+        }
+        return u;
+      });
+    }
     if (Array.isArray(parsed.members)) {
       const teacherByNameAndUnit = new Map(
-        parsed.teachers.map((t) => [`${t.unitId}::${t.fullName.toLowerCase()}`, t.id])
+        parsed.teachers.map((t) => [`${t.unitId}::${t.fullName.trim().toLowerCase()}`, t.id])
+      );
+      const teacherByNameAny = new Map(
+        parsed.teachers.map((t) => [t.fullName.trim().toLowerCase(), t.id])
       );
       parsed.members = parsed.members.map((m) => {
         let next = m;
@@ -482,9 +557,11 @@ function ensureDb(): FoundationDatabase {
           };
         }
         if (m.unitId !== 'YAYASAN' && !m.teacherId) {
-          const matchedTeacherId = teacherByNameAndUnit.get(
-            `${m.unitId}::${m.fullName.toLowerCase()}`
-          );
+          const matchedTeacherId =
+            teacherByNameAndUnit.get(`${m.unitId}::${m.fullName.trim().toLowerCase()}`) ||
+            (next.structureLevel === 'Kepala Unit'
+              ? teacherByNameAny.get(m.fullName.trim().toLowerCase())
+              : undefined);
           if (matchedTeacherId) {
             mutated = true;
             next = { ...next, teacherId: matchedTeacherId };
@@ -933,6 +1010,36 @@ function canAccessUnit(user: AuthUser, unitId: string): boolean {
   return user.role === 'PENGURUS_UNIT' && getUserUnitIds(user).includes(unitId);
 }
 
+function canTeacherAccessPpdb(
+  db: FoundationDatabase,
+  user: AuthUser,
+  unitId: string,
+  requiredRole: 'any' | 'Bendahara' | 'Verifikator' = 'any'
+): boolean {
+  if (canAccessUnit(user, unitId)) return true;
+  if (user.role !== 'GURU' || !user.teacherId || !getUserUnitIds(user).includes(unitId)) {
+    return false;
+  }
+  const cfg = getEffectivePpdbConfig(db, unitId);
+  const assignments = cfg.committeeAssignments || [];
+  if (requiredRole === 'Bendahara') {
+    return (
+      (cfg.treasurerIds || []).includes(user.teacherId) ||
+      assignments.some((a) => a.memberId === user.teacherId && a.role === 'Bendahara')
+    );
+  }
+  if (requiredRole === 'Verifikator') {
+    return (
+      (cfg.verifierIds || []).includes(user.teacherId) ||
+      assignments.some((a) => a.memberId === user.teacherId && a.role === 'Verifikator')
+    );
+  }
+  return (
+    (cfg.committeeIds || []).includes(user.teacherId) ||
+    assignments.some((a) => a.memberId === user.teacherId)
+  );
+}
+
 function sanitizeDbForUser(db: FoundationDatabase, user: AuthUser): FoundationDatabase {
   const safeRegistrations = stripDocumentStorageNames(db.ppdbRegistrations || []);
   if (user.role === 'PENGURUS_YAYASAN') {
@@ -942,11 +1049,16 @@ function sanitizeDbForUser(db: FoundationDatabase, user: AuthUser): FoundationDa
     };
   }
   const allowedUnits = getUserUnitIds(user);
+  const isGuru = user.role === 'GURU';
+  const ppdbAllowedUnits = isGuru
+    ? allowedUnits.filter((uid) => canTeacherAccessPpdb(db, user, uid, 'any'))
+    : allowedUnits;
+
   return {
     foundation: db.foundation,
     units: db.units.filter((u) => allowedUnits.includes(u.id)),
     programs: db.programs.filter((p) => allowedUnits.includes(p.unitId)),
-    transactions: db.transactions.filter((t) => allowedUnits.includes(t.unitId)),
+    transactions: isGuru ? [] : db.transactions.filter((t) => allowedUnits.includes(t.unitId)),
     members: db.members.filter((m) => allowedUnits.includes(m.unitId)),
     teachers: db.teachers.filter((t) => allowedUnits.includes(t.unitId)),
     students: db.students.filter((s) => {
@@ -965,7 +1077,7 @@ function sanitizeDbForUser(db: FoundationDatabase, user: AuthUser): FoundationDa
     ppdbRegistrations: safeRegistrations.filter((reg) => {
       const list =
         Array.isArray(reg.unitIds) && reg.unitIds.length > 0 ? reg.unitIds : [reg.unitId];
-      return list.some((uid) => allowedUnits.includes(uid));
+      return list.some((uid) => ppdbAllowedUnits.includes(uid));
     }),
   };
 }
@@ -1197,6 +1309,8 @@ function validateParentIdentityInput(
 async function startServer() {
   const app = express();
   app.use('/api/public/ppdb', express.json({ limit: '12mb' }));
+  app.use('/api/foundation', express.json({ limit: '4mb' }));
+  app.use('/api/units', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   // ==========================================
@@ -1265,7 +1379,10 @@ async function startServer() {
     });
 
     res.json({
-      foundation: db.foundation,
+      foundation: {
+        ...db.foundation,
+        websiteConfig: resolveWebsiteDisplayConfig(db.foundation.websiteConfig),
+      },
       units: visibleUnits,
       programs: db.programs.map((p) => ({
         id: p.id,
@@ -1486,7 +1603,9 @@ async function startServer() {
         if (!ALLOWED_PPDB_DOC_TYPES.includes(docType)) {
           throw new Error('Jenis dokumen PPDB tidak dikenali.');
         }
-        const mimeType = String(rawDoc.mimeType || '').toLowerCase().trim();
+        const rawMime = String(rawDoc.mimeType || '').toLowerCase().trim();
+        const mimeType =
+          rawMime === 'image/jpg' || rawMime === 'image/pjpeg' ? 'image/jpeg' : rawMime;
         const ext = ALLOWED_DOC_MIME_TO_EXT[mimeType];
         if (!ext) {
           throw new Error(
@@ -1744,32 +1863,184 @@ async function startServer() {
       return;
     }
 
+    const db = ensureDb();
     const store = ensureAuthStore();
     const account = store.accounts.find((a) => a.email === email);
 
-    if (!account || !verifyPassword(password, account.passwordSalt, account.passwordHash)) {
+    if (!account) {
+      const matchedTeacher = (db.teachers || []).find(
+        (t) => t.email.trim().toLowerCase() === email
+      );
+      if (matchedTeacher) {
+        if (matchedTeacher.status === 'Nonaktif') {
+          res.status(403).json({
+            error: 'Status kepegawaian guru saat ini Nonaktif. Hubungi Pengurus Unit atau Yayasan.',
+          });
+          return;
+        }
+        res.status(403).json({
+          error:
+            'Akun guru Anda terdaftar, namun kata sandi belum diaktivasi. Gunakan tab Aktivasi Login Guru dengan Email & NIP Anda.',
+          needsTeacherActivation: true,
+        });
+        return;
+      }
       res.status(401).json({
         error: 'Email atau kata sandi tidak sesuai.',
       });
       return;
     }
 
-    const unitIds = Array.isArray(account.unitIds)
-      ? account.unitIds
-      : account.unitId
-      ? [account.unitId]
-      : [];
+    if (!verifyPassword(password, account.passwordSalt, account.passwordHash)) {
+      res.status(401).json({
+        error: 'Email atau kata sandi tidak sesuai.',
+      });
+      return;
+    }
+
+    const linkedTeacher = account.teacherId
+      ? (db.teachers || []).find((t) => t.id === account.teacherId)
+      : (db.teachers || []).find((t) => t.email.trim().toLowerCase() === account.email);
+
+    if (account.role === 'GURU' && linkedTeacher?.status === 'Nonaktif') {
+      res.status(403).json({
+        error: 'Status kepegawaian guru saat ini Nonaktif. Hubungi Pengurus Unit atau Yayasan.',
+      });
+      return;
+    }
+
+    const unitIds =
+      account.role === 'GURU' && linkedTeacher
+        ? [linkedTeacher.unitId]
+        : Array.isArray(account.unitIds)
+          ? account.unitIds
+          : account.unitId
+            ? [account.unitId]
+            : [];
 
     const user: AuthUser = {
       id: account.id,
       email: account.email,
-      fullName: account.fullName,
+      fullName: linkedTeacher?.fullName || account.fullName,
       role: account.role,
-      unitId: account.unitId || unitIds[0],
+      unitId: (account.role === 'GURU' && linkedTeacher?.unitId) || account.unitId || unitIds[0],
       unitIds,
+      teacherId: account.teacherId || linkedTeacher?.id,
     };
     const token = signToken(user);
     res.json({ token, user });
+  });
+
+  // First-time teacher activation using registered Email + NIP
+  app.post('/api/auth/activate-teacher', (req, res) => {
+    const body = req.body as { email?: string; nip?: string; password?: string };
+    const email = String(body.email || '').trim().toLowerCase();
+    const nip = String(body.nip || '').trim();
+    const password = String(body.password || '');
+
+    if (!email || !email.includes('@') || !nip || password.length < 6) {
+      res.status(400).json({
+        error: 'Email guru, NIP/Kode Guru, dan kata sandi baru (min. 6 karakter) wajib diisi.',
+      });
+      return;
+    }
+
+    const db = ensureDb();
+    const teacher = (db.teachers || []).find(
+      (t) =>
+        t.email.trim().toLowerCase() === email &&
+        t.nip.trim().toLowerCase() === nip.toLowerCase()
+    );
+
+    if (!teacher) {
+      res.status(401).json({
+        error: 'Email atau NIP guru tidak cocok dengan data guru yayasan.',
+      });
+      return;
+    }
+
+    if (teacher.status === 'Nonaktif') {
+      res.status(403).json({
+        error: 'Status kepegawaian guru saat ini Nonaktif. Hubungi Pengurus Unit atau Yayasan.',
+      });
+      return;
+    }
+
+    const store = ensureAuthStore();
+    const alreadyExists = store.accounts.some(
+      (a) => a.teacherId === teacher.id || a.email === email
+    );
+    if (alreadyExists) {
+      res.status(409).json({
+        error:
+          'Akun login guru ini sudah diaktivasi. Silakan masuk menggunakan email dan kata sandi Anda.',
+      });
+      return;
+    }
+
+    const { salt, hash } = hashPassword(password);
+    const created: StoredAccount = {
+      id: makeId('acc'),
+      email,
+      fullName: teacher.fullName,
+      role: 'GURU',
+      unitId: teacher.unitId,
+      unitIds: [teacher.unitId],
+      teacherId: teacher.id,
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: new Date().toISOString(),
+    };
+    store.accounts.push(created);
+    saveAuthStore(store);
+
+    const user: AuthUser = {
+      id: created.id,
+      email: created.email,
+      fullName: created.fullName,
+      role: created.role,
+      unitId: created.unitId,
+      unitIds: created.unitIds,
+      teacherId: teacher.id,
+    };
+    const token = signToken(user);
+    res.status(201).json({ token, user });
+  });
+
+  app.post('/api/auth/change-password', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    if (user.id === 'env-admin') {
+      res.status(400).json({
+        error: 'Kata sandi admin berbasis environment server diubah melalui pengaturan variabel server.',
+      });
+      return;
+    }
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    if (!currentPassword || newPassword.length < 6) {
+      res.status(400).json({
+        error: 'Kata sandi saat ini dan kata sandi baru (min. 6 karakter) wajib diisi.',
+      });
+      return;
+    }
+    const store = ensureAuthStore();
+    const idx = store.accounts.findIndex((a) => a.id === user.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
+      return;
+    }
+    if (!verifyPassword(currentPassword, store.accounts[idx].passwordSalt, store.accounts[idx].passwordHash)) {
+      res.status(401).json({ error: 'Kata sandi saat ini tidak sesuai.' });
+      return;
+    }
+    const { salt, hash } = hashPassword(newPassword);
+    store.accounts[idx] = {
+      ...store.accounts[idx],
+      passwordSalt: salt,
+      passwordHash: hash,
+    };
+    saveAuthStore(store);
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1786,9 +2057,140 @@ async function startServer() {
         role: a.role,
         unitId: a.unitId,
         unitIds: Array.isArray(a.unitIds) ? a.unitIds : a.unitId ? [a.unitId] : [],
+        teacherId: a.teacherId,
         createdAt: a.createdAt,
       }))
     );
+  });
+
+  app.get('/api/auth/teacher-accounts', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({ error: 'Akses ditolak untuk melihat direktori login guru.' });
+      return;
+    }
+    const db = ensureDb();
+    const store = ensureAuthStore();
+    const visibleTeachers =
+      user.role === 'PENGURUS_YAYASAN'
+        ? db.teachers || []
+        : (db.teachers || []).filter((t) => canAccessUnit(user, t.unitId));
+
+    const summaries: TeacherLoginSummary[] = visibleTeachers.map((teacher) => {
+      const emailNorm = teacher.email.trim().toLowerCase();
+      const acc = store.accounts.find(
+        (a) => a.teacherId === teacher.id || (emailNorm && a.email === emailNorm)
+      );
+      return {
+        teacherId: teacher.id,
+        nip: teacher.nip,
+        fullName: teacher.fullName,
+        unitId: teacher.unitId,
+        email: teacher.email,
+        teacherStatus: teacher.status,
+        hasAccount: Boolean(acc),
+        accountId: acc?.id,
+        accountRole: acc?.role,
+      };
+    });
+    res.json(summaries);
+  });
+
+  app.post('/api/auth/teacher-password', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({ error: 'Akses ditolak untuk mengatur login guru.' });
+      return;
+    }
+    const body = req.body as {
+      teacherId?: string;
+      password?: string;
+      role?: UserRole;
+    };
+    const teacherId = String(body.teacherId || '').trim();
+    const password = String(body.password || '');
+    if (!teacherId || password.length < 6) {
+      res.status(400).json({
+        error: 'Guru dan kata sandi baru (minimal 6 karakter) wajib diisi.',
+      });
+      return;
+    }
+
+    const db = ensureDb();
+    const teacher = (db.teachers || []).find((t) => t.id === teacherId);
+    if (!teacher) {
+      res.status(404).json({ error: 'Data guru tidak ditemukan.' });
+      return;
+    }
+    if (!canAccessUnit(user, teacher.unitId)) {
+      res.status(403).json({ error: 'Anda tidak memiliki akses untuk mengatur akun guru unit lain.' });
+      return;
+    }
+    const email = teacher.email.trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      res.status(400).json({
+        error: 'Lengkapi email yang valid pada Data Guru terlebih dahulu sebelum mengatur kata sandi login.',
+      });
+      return;
+    }
+
+    const store = ensureAuthStore();
+    const existingIdx = store.accounts.findIndex(
+      (a) => a.teacherId === teacher.id || a.email === email
+    );
+    const conflictingEmailIdx = store.accounts.findIndex(
+      (a, idx) => a.email === email && idx !== existingIdx
+    );
+    if (conflictingEmailIdx !== -1) {
+      res.status(409).json({
+        error: 'Email guru ini sudah digunakan oleh akun lain.',
+      });
+      return;
+    }
+
+    const { salt, hash } = hashPassword(password);
+    if (existingIdx !== -1) {
+      const prev = store.accounts[existingIdx];
+      let nextRole = prev.role;
+      if (user.role === 'PENGURUS_YAYASAN' && (body.role === 'GURU' || body.role === 'PENGURUS_UNIT')) {
+        nextRole = body.role;
+      }
+      store.accounts[existingIdx] = {
+        ...prev,
+        email,
+        fullName: teacher.fullName,
+        teacherId: teacher.id,
+        role: nextRole,
+        unitId: nextRole === 'PENGURUS_YAYASAN' ? undefined : prev.unitId || teacher.unitId,
+        unitIds:
+          nextRole === 'PENGURUS_YAYASAN'
+            ? undefined
+            : Array.isArray(prev.unitIds) && prev.unitIds.length > 0
+              ? prev.unitIds
+              : [teacher.unitId],
+        passwordSalt: salt,
+        passwordHash: hash,
+      };
+    } else {
+      const nextRole: UserRole =
+        user.role === 'PENGURUS_YAYASAN' && body.role === 'PENGURUS_UNIT'
+          ? 'PENGURUS_UNIT'
+          : 'GURU';
+      store.accounts.push({
+        id: makeId('acc'),
+        email,
+        fullName: teacher.fullName,
+        role: nextRole,
+        unitId: teacher.unitId,
+        unitIds: [teacher.unitId],
+        teacherId: teacher.id,
+        passwordSalt: salt,
+        passwordHash: hash,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    saveAuthStore(store);
+    res.json({ ok: true });
   });
 
   app.post('/api/auth/users', requireAuth, requireFoundationAdmin, (req, res) => {
@@ -1799,19 +2201,30 @@ async function startServer() {
       role?: UserRole;
       unitId?: string;
       unitIds?: string[];
+      teacherId?: string;
     };
     const email = String(body.email || '').trim().toLowerCase();
     const fullName = String(body.fullName || '').trim();
     const password = String(body.password || '');
     const role: UserRole =
-      body.role === 'PENGURUS_YAYASAN' ? 'PENGURUS_YAYASAN' : 'PENGURUS_UNIT';
+      body.role === 'PENGURUS_YAYASAN'
+        ? 'PENGURUS_YAYASAN'
+        : body.role === 'GURU'
+          ? 'GURU'
+          : 'PENGURUS_UNIT';
 
     const db = ensureDb();
     const validUnitSet = new Set(db.units.map((u) => u.id));
+    const linkedTeacher = body.teacherId
+      ? (db.teachers || []).find((t) => t.id === body.teacherId)
+      : undefined;
+
     const requestedUnits = Array.isArray(body.unitIds)
       ? body.unitIds.filter((id) => validUnitSet.has(id))
       : body.unitId && validUnitSet.has(body.unitId)
       ? [body.unitId]
+      : linkedTeacher
+      ? [linkedTeacher.unitId]
       : [];
 
     if (!email || !email.includes('@') || !fullName || password.length < 6) {
@@ -1821,8 +2234,8 @@ async function startServer() {
       return;
     }
 
-    if (role === 'PENGURUS_UNIT' && requestedUnits.length === 0) {
-      res.status(400).json({ error: 'Minimal 1 unit penempatan wajib dipilih untuk Pengurus Unit.' });
+    if ((role === 'PENGURUS_UNIT' || role === 'GURU') && requestedUnits.length === 0) {
+      res.status(400).json({ error: 'Minimal 1 unit penempatan wajib dipilih untuk Pengurus Unit / Guru.' });
       return;
     }
 
@@ -1838,8 +2251,9 @@ async function startServer() {
       email,
       fullName,
       role,
-      unitId: role === 'PENGURUS_UNIT' ? requestedUnits[0] : undefined,
-      unitIds: role === 'PENGURUS_UNIT' ? requestedUnits : undefined,
+      unitId: role === 'PENGURUS_YAYASAN' ? undefined : requestedUnits[0],
+      unitIds: role === 'PENGURUS_YAYASAN' ? undefined : requestedUnits,
+      teacherId: linkedTeacher?.id,
       passwordSalt: salt,
       passwordHash: hash,
       createdAt: new Date().toISOString(),
@@ -1854,6 +2268,7 @@ async function startServer() {
       role: created.role,
       unitId: created.unitId,
       unitIds: created.unitIds,
+      teacherId: created.teacherId,
       createdAt: created.createdAt,
     });
   });
@@ -1880,6 +2295,10 @@ async function startServer() {
   // ==========================================
   app.get('/api/inquiries', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.user!;
+    if (user.role === 'GURU') {
+      res.status(403).json({ error: 'Akses ditolak untuk melihat pesan masuk website.' });
+      return;
+    }
     const inquiries = ensureInquiries();
     if (user.role === 'PENGURUS_YAYASAN') {
       res.json(inquiries);
@@ -1918,16 +2337,70 @@ async function startServer() {
     res.json(sanitizeDbForUser(db, req.user!));
   });
 
-  app.put('/api/foundation', requireAuth, requireFoundationAdmin, (req, res) => {
+  app.put('/api/foundation', requireAuth, requireFoundationAdmin, (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const payload = req.body as Partial<FoundationInfo>;
+    const validUnitIds = new Set(db.units.map((u) => u.id));
+
+    const nextName =
+      typeof payload.name === 'string' ? payload.name.trim() : db.foundation.name;
+    if (!nextName) {
+      res.status(400).json({ error: 'Nama yayasan wajib diisi.' });
+      return;
+    }
+
+    const cleanStr = (val: unknown, fallback: string) =>
+      typeof val === 'string' ? val.trim() : fallback;
+
+    const cleanOptionalStr = (val: unknown, fallback?: string) =>
+      typeof val === 'string' ? val.trim() : fallback;
+
+    const nextYearRaw =
+      typeof payload.establishedYear === 'number'
+        ? payload.establishedYear
+        : Number(payload.establishedYear);
+    const nextEstablishedYear =
+      Number.isFinite(nextYearRaw) && nextYearRaw >= 1900 && nextYearRaw <= 2100
+        ? Math.round(nextYearRaw)
+        : db.foundation.establishedYear;
+
+    const nextMission = Array.isArray(payload.mission)
+      ? payload.mission.map((item) => String(item || '').trim()).filter(Boolean)
+      : db.foundation.mission;
+
+    const currentWebsiteConfig = resolveWebsiteDisplayConfig(db.foundation.websiteConfig);
+    const nextWebsiteConfig: WebsiteDisplayConfig = payload.websiteConfig
+      ? resolveWebsiteDisplayConfig({
+          ...currentWebsiteConfig,
+          ...payload.websiteConfig,
+          hiddenUnitIds: Array.isArray(payload.websiteConfig.hiddenUnitIds)
+            ? payload.websiteConfig.hiddenUnitIds
+                .map((id) => String(id || '').trim())
+                .filter((id) => validUnitIds.has(id))
+            : currentWebsiteConfig.hiddenUnitIds,
+        })
+      : currentWebsiteConfig;
+
     db.foundation = {
       ...db.foundation,
-      ...payload,
-      mission: Array.isArray(payload.mission) ? payload.mission : db.foundation.mission,
+      name: nextName,
+      tagline: cleanStr(payload.tagline, db.foundation.tagline),
+      legalNumber: cleanStr(payload.legalNumber, db.foundation.legalNumber),
+      establishedYear: nextEstablishedYear,
+      headquarters: cleanStr(payload.headquarters, db.foundation.headquarters),
+      chairperson: cleanStr(payload.chairperson, db.foundation.chairperson),
+      email: cleanStr(payload.email, db.foundation.email),
+      phone: cleanStr(payload.phone, db.foundation.phone),
+      vision: cleanStr(payload.vision, db.foundation.vision),
+      mission: nextMission.length > 0 ? nextMission : db.foundation.mission,
+      heroGreeting: cleanOptionalStr(payload.heroGreeting, db.foundation.heroGreeting),
+      heroTitle: cleanOptionalStr(payload.heroTitle, db.foundation.heroTitle),
+      heroImage: cleanStr(payload.heroImage, db.foundation.heroImage),
+      logoUrl: cleanOptionalStr(payload.logoUrl, db.foundation.logoUrl),
+      websiteConfig: nextWebsiteConfig,
     };
     saveDb(db);
-    res.json(db);
+    res.json(sanitizeDbForUser(db, req.user!));
   });
 
   app.post('/api/units', requireAuth, requireFoundationAdmin, (req, res) => {
@@ -1935,6 +2408,16 @@ async function startServer() {
     const body = req.body as Omit<FoundationUnit, 'id'>;
     if (!body.name || !body.code) {
       res.status(400).json({ error: 'Nama dan kode unit wajib diisi.' });
+      return;
+    }
+    const requestedHeadTeacherId = String(body.headTeacherId || '').trim();
+    const headTeacher = requestedHeadTeacherId
+      ? (db.teachers || []).find((t) => t.id === requestedHeadTeacherId)
+      : undefined;
+    if ((db.teachers || []).length > 0 && !headTeacher) {
+      res.status(400).json({
+        error: 'Pejabat Kepala Unit wajib dipilih dari daftar Data Guru Yayasan.',
+      });
       return;
     }
     const category: UnitCategory = VALID_UNIT_CATEGORIES.includes(body.category as UnitCategory)
@@ -1946,7 +2429,8 @@ async function startServer() {
       name: String(body.name).trim(),
       category,
       unitType: String(body.unitType || '').trim() || undefined,
-      headName: String(body.headName || 'Belum ditentukan').trim(),
+      headTeacherId: headTeacher?.id,
+      headName: headTeacher ? headTeacher.fullName : String(body.headName || 'Belum ditentukan').trim(),
       location: String(body.location || 'Kantor Pusat').trim(),
       establishedYear: Number(body.establishedYear) || new Date().getFullYear(),
       status: body.status || 'Aktif',
@@ -1974,15 +2458,27 @@ async function startServer() {
       return;
     }
     const body = req.body as Partial<FoundationUnit>;
+    let nextHeadTeacherId = db.units[idx].headTeacherId;
+    let nextHeadName = db.units[idx].headName;
+    if (user.role === 'PENGURUS_YAYASAN' && body.headTeacherId !== undefined) {
+      const requestedId = String(body.headTeacherId || '').trim();
+      const headTeacher = (db.teachers || []).find((t) => t.id === requestedId);
+      if (!headTeacher) {
+        res.status(400).json({
+          error: 'Pejabat Kepala Unit wajib dipilih dari daftar Data Guru Yayasan.',
+        });
+        return;
+      }
+      nextHeadTeacherId = headTeacher.id;
+      nextHeadName = headTeacher.fullName;
+    }
+
     db.units[idx] = {
       ...db.units[idx],
       ...body,
       id,
-      // Only Pengurus Yayasan determines Kepala Unit
-      headName:
-        user.role === 'PENGURUS_YAYASAN' && body.headName !== undefined
-          ? String(body.headName).trim() || db.units[idx].headName
-          : db.units[idx].headName,
+      headTeacherId: nextHeadTeacherId,
+      headName: nextHeadName,
       annualBudget:
         body.annualBudget !== undefined
           ? Math.max(0, Number(body.annualBudget))
@@ -2165,6 +2661,10 @@ async function startServer() {
 
   app.post('/api/members', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.user!;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({ error: 'Akses ditolak untuk menambah data jabatan struktural.' });
+      return;
+    }
     const body = req.body as Omit<UnitMember, 'id'>;
     if (!body.role) {
       res.status(400).json({ error: 'Jabatan struktural wajib diisi.' });
@@ -2189,13 +2689,23 @@ async function startServer() {
       return;
     }
 
+    const isKepalaUnit = nextLevel === 'Kepala Unit' && targetUnitId !== 'YAYASAN';
     let resolvedTeacher: TeacherRecord | undefined;
     if (body.teacherId) {
       resolvedTeacher = db.teachers.find((t) => t.id === body.teacherId);
-      if (!resolvedTeacher || resolvedTeacher.unitId !== targetUnitId) {
+      if (!resolvedTeacher) {
+        res.status(400).json({ error: 'Guru yang dipilih tidak ditemukan di data guru yayasan.' });
+        return;
+      }
+      if (!isKepalaUnit && resolvedTeacher.unitId !== targetUnitId) {
         res.status(400).json({ error: 'Guru yang dipilih tidak terdaftar pada unit ini.' });
         return;
       }
+    } else if (isKepalaUnit) {
+      res.status(400).json({
+        error: 'Pejabat Kepala Unit wajib dipilih dari daftar Data Guru Yayasan.',
+      });
+      return;
     } else if (user.role === 'PENGURUS_UNIT') {
       res.status(400).json({
         error: 'Pengurus Unit wajib memilih guru yang terdaftar pada data unit ini.',
@@ -2225,10 +2735,11 @@ async function startServer() {
     };
     db.members.push(newMember);
 
-    if (user.role === 'PENGURUS_YAYASAN' && nextLevel === 'Kepala Unit' && targetUnitId !== 'YAYASAN') {
+    if (user.role === 'PENGURUS_YAYASAN' && isKepalaUnit && resolvedTeacher) {
       const unitIdx = db.units.findIndex((u) => u.id === targetUnitId);
       if (unitIdx !== -1) {
-        db.units[unitIdx].headName = newMember.fullName;
+        db.units[unitIdx].headName = resolvedTeacher.fullName;
+        db.units[unitIdx].headTeacherId = resolvedTeacher.id;
       }
     }
 
@@ -2238,6 +2749,10 @@ async function startServer() {
 
   app.put('/api/members/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.user!;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({ error: 'Akses ditolak untuk mengubah data pejabat/pengurus.' });
+      return;
+    }
     const db = ensureDb();
     const { id } = req.params;
     const idx = db.members.findIndex((m) => m.id === id);
@@ -2272,13 +2787,24 @@ async function startServer() {
         ? body.unitId
         : existing.unitId;
 
+    const isKepalaUnit = nextLevel === 'Kepala Unit' && nextUnitId !== 'YAYASAN';
+    const targetTeacherId = body.teacherId !== undefined ? body.teacherId : existing.teacherId;
     let resolvedTeacher: TeacherRecord | undefined;
-    if (body.teacherId) {
-      resolvedTeacher = db.teachers.find((t) => t.id === body.teacherId);
-      if (!resolvedTeacher || resolvedTeacher.unitId !== nextUnitId) {
+    if (targetTeacherId) {
+      resolvedTeacher = db.teachers.find((t) => t.id === targetTeacherId);
+      if (!resolvedTeacher) {
+        res.status(400).json({ error: 'Guru yang dipilih tidak ditemukan di data guru yayasan.' });
+        return;
+      }
+      if (!isKepalaUnit && nextUnitId !== 'YAYASAN' && resolvedTeacher.unitId !== nextUnitId) {
         res.status(400).json({ error: 'Guru yang dipilih tidak terdaftar pada unit ini.' });
         return;
       }
+    } else if (isKepalaUnit) {
+      res.status(400).json({
+        error: 'Pejabat Kepala Unit wajib dipilih dari daftar Data Guru Yayasan.',
+      });
+      return;
     }
 
     db.members[idx] = {
@@ -2297,14 +2823,11 @@ async function startServer() {
       division: body.division !== undefined ? String(body.division).trim() : existing.division,
     };
 
-    if (
-      user.role === 'PENGURUS_YAYASAN' &&
-      nextLevel === 'Kepala Unit' &&
-      nextUnitId !== 'YAYASAN'
-    ) {
+    if (user.role === 'PENGURUS_YAYASAN' && isKepalaUnit && resolvedTeacher) {
       const unitIdx = db.units.findIndex((u) => u.id === nextUnitId);
       if (unitIdx !== -1) {
-        db.units[unitIdx].headName = db.members[idx].fullName;
+        db.units[unitIdx].headName = resolvedTeacher.fullName;
+        db.units[unitIdx].headTeacherId = resolvedTeacher.id;
       }
     }
 
@@ -2314,6 +2837,10 @@ async function startServer() {
 
   app.delete('/api/members/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.user!;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({ error: 'Akses ditolak untuk menghapus data pejabat/pengurus.' });
+      return;
+    }
     const db = ensureDb();
     const { id } = req.params;
     const existing = db.members.find((m) => m.id === id);
@@ -2344,7 +2871,7 @@ async function startServer() {
   // ==========================================
   app.post('/api/teachers', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.user!;
-    const body = req.body as Omit<TeacherRecord, 'id'>;
+    const body = req.body as Omit<TeacherRecord, 'id'> & { loginPassword?: string };
     if (!body.fullName || !body.nip || !body.unitId) {
       res.status(400).json({ error: 'NIP/NUPTK, nama lengkap guru, dan unit wajib diisi.' });
       return;
@@ -2353,7 +2880,26 @@ async function startServer() {
       res.status(403).json({ error: 'Akses ditolak untuk menambah data guru di unit ini.' });
       return;
     }
+    const loginPassword = String(body.loginPassword || '');
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    if (loginPassword && loginPassword.length < 6) {
+      res.status(400).json({ error: 'Kata sandi login guru minimal 6 karakter.' });
+      return;
+    }
+    if (loginPassword && (!cleanEmail || !cleanEmail.includes('@'))) {
+      res.status(400).json({ error: 'Email guru yang valid wajib diisi jika mengatur kata sandi login.' });
+      return;
+    }
+
     const db = ensureDb();
+    const store = loginPassword && cleanEmail ? ensureAuthStore() : null;
+    if (store && store.accounts.some((a) => a.email === cleanEmail)) {
+      res.status(409).json({
+        error: `Email ${cleanEmail} sudah terdaftar untuk akun login lain. Gunakan email berbeda atau atur ulang sandi di menu Kelola Akun.`,
+      });
+      return;
+    }
+
     const newTeacher: TeacherRecord = {
       id: makeId('tchr'),
       nip: String(body.nip).trim(),
@@ -2367,6 +2913,24 @@ async function startServer() {
       joinedYear: Number(body.joinedYear) || new Date().getFullYear(),
     };
     db.teachers.unshift(newTeacher);
+
+    if (store && loginPassword && cleanEmail) {
+      const { salt, hash } = hashPassword(loginPassword);
+      store.accounts.push({
+        id: makeId('acc'),
+        email: cleanEmail,
+        fullName: newTeacher.fullName,
+        role: 'GURU',
+        unitId: newTeacher.unitId,
+        unitIds: [newTeacher.unitId],
+        teacherId: newTeacher.id,
+        passwordSalt: salt,
+        passwordHash: hash,
+        createdAt: new Date().toISOString(),
+      });
+      saveAuthStore(store);
+    }
+
     saveDb(db);
     res.status(201).json({ teacher: newTeacher, db: sanitizeDbForUser(db, user) });
   });
@@ -2384,10 +2948,11 @@ async function startServer() {
       res.status(403).json({ error: 'Akses ditolak untuk mengubah data guru unit lain.' });
       return;
     }
-    const body = req.body as Partial<TeacherRecord>;
+    const body = req.body as Partial<TeacherRecord> & { loginPassword?: string };
+    const { loginPassword: _omitLoginPassword, ...teacherPatch } = body;
     const updated: TeacherRecord = {
       ...db.teachers[idx],
-      ...body,
+      ...teacherPatch,
       id,
       unitId:
         body.unitId && canAccessUnit(user, body.unitId) ? body.unitId : db.teachers[idx].unitId,
@@ -2397,6 +2962,31 @@ async function startServer() {
     db.members = db.members.map((m) =>
       m.teacherId === id ? { ...m, fullName: updated.fullName, email: updated.email || m.email, phone: updated.phone || m.phone } : m
     );
+    db.units = db.units.map((u) =>
+      u.headTeacherId === id ? { ...u, headName: updated.fullName } : u
+    );
+
+    const store = ensureAuthStore();
+    let authMutated = false;
+    const nextEmailLower = updated.email.trim().toLowerCase();
+    store.accounts = store.accounts.map((acc) => {
+      if (acc.teacherId !== id) return acc;
+      authMutated = true;
+      const emailTaken =
+        nextEmailLower &&
+        store.accounts.some((other) => other.id !== acc.id && other.email === nextEmailLower);
+      return {
+        ...acc,
+        fullName: updated.fullName,
+        email: nextEmailLower && nextEmailLower.includes('@') && !emailTaken ? nextEmailLower : acc.email,
+        unitId: acc.role === 'GURU' ? updated.unitId : acc.unitId,
+        unitIds: acc.role === 'GURU' ? [updated.unitId] : acc.unitIds,
+      };
+    });
+    if (authMutated) {
+      saveAuthStore(store);
+    }
+
     saveDb(db);
     res.json({ teacher: updated, db: sanitizeDbForUser(db, user) });
   });
@@ -2415,6 +3005,9 @@ async function startServer() {
       return;
     }
     db.teachers = db.teachers.filter((t) => t.id !== id);
+    db.units = db.units.map((u) =>
+      u.headTeacherId === id ? { ...u, headTeacherId: undefined } : u
+    );
     db.members = db.members.map((m) => (m.teacherId === id ? { ...m, teacherId: undefined } : m));
     db.subjects = (db.subjects || []).map((s) =>
       s.teacherId === id ? { ...s, teacherId: undefined } : s
@@ -2425,6 +3018,15 @@ async function startServer() {
     db.classGroups = (db.classGroups || []).map((cg) =>
       cg.homeroomTeacherId === id ? { ...cg, homeroomTeacherId: undefined } : cg
     );
+
+    const store = ensureAuthStore();
+    const prevCount = store.accounts.length;
+    store.accounts = store.accounts
+      .filter((acc) => !(acc.teacherId === id && acc.role === 'GURU'))
+      .map((acc) => (acc.teacherId === id ? { ...acc, teacherId: undefined } : acc));
+    if (store.accounts.length !== prevCount || store.accounts.some((acc) => acc.teacherId === id)) {
+      saveAuthStore(store);
+    }
     saveDb(db);
     res.json(sanitizeDbForUser(db, user));
   });
@@ -2996,15 +3598,20 @@ async function startServer() {
       res.status(400).json({ error: 'Matapelajaran tidak terdaftar pada unit ini.' });
       return;
     }
+    const clampPct = (val: unknown, fallback: number): number => {
+      if (val === undefined || val === null || val === '') return fallback;
+      const num = Number(val);
+      return Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : fallback;
+    };
     const newStd: CurriculumStandardRecord = {
       id: makeId('std'),
       unitId: body.unitId,
       academicYearId: body.academicYearId,
       subjectId: subject.id,
-      kkmScore: Math.min(100, Math.max(0, Number(body.kkmScore) || 75)),
-      formativeWeight: Math.min(100, Math.max(0, Number(body.formativeWeight) || 40)),
-      midtermWeight: Math.min(100, Math.max(0, Number(body.midtermWeight) || 25)),
-      finalWeight: Math.min(100, Math.max(0, Number(body.finalWeight) || 35)),
+      kkmScore: clampPct(body.kkmScore, 75),
+      formativeWeight: clampPct(body.formativeWeight, 40),
+      midtermWeight: clampPct(body.midtermWeight, 25),
+      finalWeight: clampPct(body.finalWeight, 35),
       competencyFocus: String(body.competencyFocus || '').trim(),
       syllabusStatus: body.syllabusStatus || 'Tersusun',
     };
@@ -3360,18 +3967,13 @@ async function startServer() {
       }
       const reg = regs[idx];
       const regUnitIds = getRecordUnitIds(reg);
-      if (!canAccessAnyUnit(user, regUnitIds)) {
-        res.status(403).json({ error: 'Akses ditolak untuk verifikasi bendahara unit lain.' });
+      const unitId = String(req.body?.unitId || reg.unitId).trim();
+      if (!regUnitIds.includes(unitId) || !canTeacherAccessPpdb(db, user, unitId, 'Bendahara')) {
+        res.status(403).json({ error: 'Akses ditolak. Fitur ini khusus Bendahara PPDB atau Pengurus Unit terkait.' });
         return;
       }
       if (reg.status === 'Ditolak') {
         res.status(400).json({ error: 'Pendaftar berstatus Ditolak tidak dapat diverifikasi.' });
-        return;
-      }
-
-      const unitId = String(req.body?.unitId || reg.unitId).trim();
-      if (!regUnitIds.includes(unitId) || !canAccessUnit(user, unitId)) {
-        res.status(403).json({ error: 'Unit verifikasi tidak sesuai dengan pilihan pendaftar atau hak akses Anda.' });
         return;
       }
 
@@ -3458,7 +4060,8 @@ async function startServer() {
         return;
       }
       const reg = regs[idx];
-      if (!canAccessAnyUnit(user, getRecordUnitIds(reg))) {
+      const regUnitIds = getRecordUnitIds(reg);
+      if (!regUnitIds.some((uid) => canTeacherAccessPpdb(db, user, uid, 'any'))) {
         res.status(403).json({ error: 'Akses ditolak untuk mencetak kwitansi unit lain.' });
         return;
       }
@@ -3511,8 +4114,8 @@ async function startServer() {
       }
       const reg = regs[idx];
       const regUnitIds = getRecordUnitIds(reg);
-      if (!canAccessAnyUnit(user, regUnitIds)) {
-        res.status(403).json({ error: 'Akses ditolak untuk verifikasi tim PPDB unit lain.' });
+      if (!regUnitIds.some((uid) => canTeacherAccessPpdb(db, user, uid, 'Verifikator'))) {
+        res.status(403).json({ error: 'Akses ditolak. Fitur ini khusus Tim Verifikasi PPDB atau Pengurus Unit terkait.' });
         return;
       }
       if (reg.status === 'Ditolak') {
@@ -3534,7 +4137,7 @@ async function startServer() {
       }
 
       const unitId = String(req.body?.unitId || reg.treasurerVerification.unitId || reg.unitId).trim();
-      if (!regUnitIds.includes(unitId) || !canAccessUnit(user, unitId)) {
+      if (!regUnitIds.includes(unitId) || !canTeacherAccessPpdb(db, user, unitId, 'Verifikator')) {
         res.status(403).json({ error: 'Unit verifikasi tidak sesuai dengan hak akses Anda.' });
         return;
       }
@@ -3772,7 +4375,7 @@ async function startServer() {
         res.status(404).json({ error: 'Data pendaftar PPDB tidak ditemukan.' });
         return;
       }
-      if (!canAccessAnyUnit(user, getRecordUnitIds(reg))) {
+      if (!getRecordUnitIds(reg).some((uid) => canTeacherAccessPpdb(db, user, uid, 'any'))) {
         res.status(403).json({ error: 'Akses ditolak untuk membuka dokumen pendaftar unit lain.' });
         return;
       }

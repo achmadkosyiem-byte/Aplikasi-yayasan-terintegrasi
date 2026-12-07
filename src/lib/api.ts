@@ -24,6 +24,7 @@ import type {
   ScheduleEntry,
   StudentRecord,
   SubjectRecord,
+  TeacherLoginSummary,
   TeacherRecord,
   UnitMember,
   UnitProgram,
@@ -57,14 +58,23 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     headers,
   });
   if (!res.ok) {
-    let message = 'Terjadi kesalahan pada server.';
+    let message =
+      res.status === 413
+        ? 'Ukuran data atau file yang dikirim terlalu besar.'
+        : `Terjadi kesalahan pada server (HTTP ${res.status}).`;
+    let needsTeacherActivation = false;
     try {
-      const err = (await res.json()) as { error?: string };
+      const err = (await res.json()) as { error?: string; needsTeacherActivation?: boolean };
       if (err.error) message = err.error;
+      if (err.needsTeacherActivation) needsTeacherActivation = true;
     } catch {
-      // ignore json parse error
+      // ignore json parse error for plain-text responses (e.g. 413 / 502)
     }
-    throw new Error(message);
+    const error = new Error(message) as Error & { needsTeacherActivation?: boolean };
+    if (needsTeacherActivation) {
+      error.needsTeacherActivation = true;
+    }
+    throw error;
   }
   return res.json() as Promise<T>;
 }
@@ -167,8 +177,44 @@ export const api = {
     });
   },
 
+  activateTeacher(payload: {
+    email: string;
+    nip: string;
+    password: string;
+  }): Promise<{ token: string; user: AuthUser }> {
+    return request('/api/auth/activate-teacher', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  changePassword(payload: {
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean }> {
+    return request('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   getUsers(): Promise<UserAccountSummary[]> {
     return request<UserAccountSummary[]>('/api/auth/users');
+  },
+
+  getTeacherAccounts(): Promise<TeacherLoginSummary[]> {
+    return request<TeacherLoginSummary[]>('/api/auth/teacher-accounts');
+  },
+
+  setTeacherPassword(payload: {
+    teacherId: string;
+    password: string;
+    role?: UserRole;
+  }): Promise<{ ok: boolean }> {
+    return request('/api/auth/teacher-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   createUser(payload: {
@@ -178,6 +224,7 @@ export const api = {
     role: UserRole;
     unitId?: string;
     unitIds?: string[];
+    teacherId?: string;
   }): Promise<UserAccountSummary> {
     return request<UserAccountSummary>('/api/auth/users', {
       method: 'POST',
@@ -303,7 +350,9 @@ export const api = {
     });
   },
 
-  createTeacher(payload: Omit<TeacherRecord, 'id'>): Promise<{ teacher: TeacherRecord; db: FoundationDatabase }> {
+  createTeacher(
+    payload: Omit<TeacherRecord, 'id'> & { loginPassword?: string }
+  ): Promise<{ teacher: TeacherRecord; db: FoundationDatabase }> {
     return request('/api/teachers', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -643,7 +692,7 @@ export const api = {
       { headers }
     );
     if (!res.ok) {
-      let message = 'Gagal mengunduh dokumen pendaftar.';
+      let message = `Gagal mengunduh dokumen pendaftar (HTTP ${res.status}).`;
       try {
         const err = (await res.json()) as { error?: string };
         if (err.error) message = err.error;

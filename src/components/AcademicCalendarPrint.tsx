@@ -1,6 +1,8 @@
-import { useMemo } from 'react';
-import { Printer, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { CheckCircle2, Download, Info, Printer, X } from 'lucide-react';
 import { FoundationLogo } from './FoundationLogo';
+import { downloadAcademicCalendarPdf } from '../lib/pdfExport';
+import { triggerPrintWithFeedback } from '../lib/printHelper';
 import type {
   AcademicCalendarEvent,
   AcademicEventType,
@@ -445,42 +447,107 @@ export function AcademicCalendarPrintModal({
   events,
   onClose,
 }: AcademicCalendarPrintModalProps) {
+  const [savingPdf, setSavingPdf] = useState(false);
+  const [savedFileName, setSavedFileName] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [printBlockedHint, setPrintBlockedHint] = useState(false);
+
+  const handleSavePdf = async () => {
+    setSavingPdf(true);
+    setSavedFileName(null);
+    setSaveError(null);
+    try {
+      const fileName = await downloadAcademicCalendarPdf(foundation, unit, academicYear, events);
+      setSavedFileName(fileName);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Gagal membuat atau mengunduh PDF kalender akademik.'
+      );
+    } finally {
+      setSavingPdf(false);
+    }
+  };
+
+  const handlePrint = async () => {
+    setPrintBlockedHint(false);
+    const ok = await triggerPrintWithFeedback();
+    if (!ok) {
+      setPrintBlockedHint(true);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 print:hidden"
+      className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 print:hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Pratinjau Cetak Kalender Pendidikan"
     >
       <div className="bg-white border border-stone-300 rounded-xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Preview Modal Action Bar */}
-        <div className="px-5 py-3.5 bg-[#fbf9f4] border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Pratinjau Cetak Kalender Pendidikan
-            </h3>
-            <p className="text-xs text-slate-500">
-              Format dokumen resmi siap cetak atau simpan sebagai PDF (A4).
-            </p>
+        <div className="px-5 py-3.5 bg-[#fbf9f4] border-b border-stone-200 space-y-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Pratinjau Cetak &amp; Simpan Kalender Pendidikan
+              </h3>
+              <p className="text-xs text-slate-500">
+                Format dokumen resmi siap cetak atau simpan langsung sebagai PDF (A4).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={savingPdf}
+                onClick={() => void handleSavePdf()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{savingPdf ? 'Menyimpan PDF...' : 'Simpan PDF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handlePrint()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Tutup</span>
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Cetak / Simpan PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Tutup</span>
-            </button>
-          </div>
+
+          {savedFileName && (
+            <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-800 shrink-0" />
+              <span>
+                Kalender PDF berhasil disimpan/diunduh: <strong>{savedFileName}</strong>
+              </span>
+            </div>
+          )}
+
+          {saveError && (
+            <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+              {saveError}
+            </div>
+          )}
+
+          {printBlockedHint && (
+            <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-950">
+              <Info className="w-4 h-4 text-amber-800 shrink-0" />
+              <span>
+                Dialog cetak browser diblokir oleh mode pratinjau/iframe. Gunakan tombol{' '}
+                <strong>Simpan PDF</strong> di atas untuk mengunduh file PDF.
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Scrollable Sheet Preview */}

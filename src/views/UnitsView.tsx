@@ -72,7 +72,9 @@ export function UnitsView({
   const getUnitStats = (unitId: string) => {
     const unitPrograms = programs.filter((p) => p.unitId === unitId);
     const unitTx = transactions.filter((t) => t.unitId === unitId);
-    const unitStudents = students.filter((s) => s.unitId === unitId);
+    const unitStudents = students.filter((s) =>
+      (Array.isArray(s.unitIds) && s.unitIds.length > 0 ? s.unitIds : [s.unitId]).includes(unitId)
+    );
     const income = unitTx
       .filter((t) => t.type === 'Pemasukan')
       .reduce((sum, t) => sum + t.amount, 0);

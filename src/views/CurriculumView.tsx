@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CalendarDays,
@@ -53,6 +53,7 @@ interface CurriculumViewProps {
   calendarEvents: AcademicCalendarEvent[];
   teachers: TeacherRecord[];
   activeTab: CurriculumSubTab;
+  readOnly?: boolean;
   onChangeTab: (tab: CurriculumSubTab) => void;
   onAddAcademicYear: () => void;
   onEditAcademicYear: (ay: AcademicYearRecord) => void;
@@ -90,6 +91,7 @@ export function CurriculumView({
   calendarEvents,
   teachers,
   activeTab,
+  readOnly = false,
   onChangeTab,
   onAddAcademicYear,
   onEditAcademicYear,
@@ -131,6 +133,10 @@ export function CurriculumView({
   const [scheduleDisplayMode, setScheduleDisplayMode] = useState<'weekly-grid' | 'list'>('weekly-grid');
   const [savingActiveDays, setSavingActiveDays] = useState(false);
   const [eventTypeFilter, setEventTypeFilter] = useState<'ALL' | AcademicEventType>('ALL');
+
+  useEffect(() => {
+    setClassFilter('ALL');
+  }, [unit?.id]);
 
   const resolvedYearId = useMemo(() => {
     if (selectedYearId === 'ALL') return 'ALL';
@@ -350,7 +356,7 @@ export function CurriculumView({
         </div>
 
         <div className="flex items-center gap-2">
-          {activeTab === 'academic-years' && (
+          {!readOnly && activeTab === 'academic-years' && (
             <button
               type="button"
               onClick={onAddAcademicYear}
@@ -360,7 +366,7 @@ export function CurriculumView({
               <span>Tambah Tahun Ajaran</span>
             </button>
           )}
-          {activeTab === 'class-groups' && (
+          {!readOnly && activeTab === 'class-groups' && (
             <button
               type="button"
               onClick={() => onAddClassGroup(currentDefaultAyId)}
@@ -371,7 +377,7 @@ export function CurriculumView({
               <span>Tambah Rombel</span>
             </button>
           )}
-          {activeTab === 'subjects' && (
+          {!readOnly && activeTab === 'subjects' && (
             <button
               type="button"
               onClick={() => onAddSubject(currentDefaultAyId)}
@@ -382,7 +388,7 @@ export function CurriculumView({
               <span>Tambah Matapelajaran</span>
             </button>
           )}
-          {activeTab === 'schedules' && (
+          {!readOnly && activeTab === 'schedules' && (
             <button
               type="button"
               onClick={() => onAddSchedule(currentDefaultAyId)}
@@ -393,7 +399,7 @@ export function CurriculumView({
               <span>Tambah Jadwal Pelajaran</span>
             </button>
           )}
-          {activeTab === 'standards' && (
+          {!readOnly && activeTab === 'standards' && (
             <button
               type="button"
               onClick={() => onAddStandard(currentDefaultAyId)}
@@ -414,15 +420,17 @@ export function CurriculumView({
                 <Printer className="w-3.5 h-3.5" />
                 <span>Print Kalender Pendidikan</span>
               </button>
-              <button
-                type="button"
-                onClick={() => onAddCalendarEvent(currentDefaultAyId)}
-                disabled={unitAcademicYears.length === 0}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-50 transition-colors whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Tambah Agenda Akademik</span>
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => onAddCalendarEvent(currentDefaultAyId)}
+                  disabled={unitAcademicYears.length === 0}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Agenda Akademik</span>
+                </button>
+              )}
             </>
           )}
         </div>
@@ -604,13 +612,15 @@ export function CurriculumView({
               <p className="text-xs text-slate-500 mt-1 mb-4">
                 Tambahkan tahun ajaran dan semester agar seluruh perangkat kurikulum dapat disusun.
               </p>
-              <button
-                type="button"
-                onClick={onAddAcademicYear}
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900"
-              >
-                + Tambah Tahun Ajaran
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={onAddAcademicYear}
+                  className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900"
+                >
+                  + Tambah Tahun Ajaran
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -622,7 +632,7 @@ export function CurriculumView({
                     <th className="py-3 px-4">Rentang Tanggal</th>
                     <th className="py-3 px-4">Perangkat Kurikulum</th>
                     <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Aksi</th>
+                    {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100 text-sm">
@@ -660,35 +670,37 @@ export function CurriculumView({
                             {ay.status}
                           </span>
                         </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            {ay.status !== 'Aktif' && (
+                        {!readOnly && (
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {ay.status !== 'Aktif' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void onActivateAcademicYear(ay)}
+                                  className="px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors"
+                                >
+                                  Jadikan Aktif
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => void onActivateAcademicYear(ay)}
-                                className="px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors"
+                                onClick={() => onEditAcademicYear(ay)}
+                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                                aria-label={`Ubah ${ay.yearLabel}`}
                               >
-                                Jadikan Aktif
+                                <Edit3 className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onEditAcademicYear(ay)}
-                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                              aria-label={`Ubah ${ay.yearLabel}`}
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteAcademicYear(ay)}
-                              className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
-                              aria-label={`Hapus ${ay.yearLabel}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteAcademicYear(ay)}
+                                className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
+                                aria-label={`Hapus ${ay.yearLabel}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -710,7 +722,7 @@ export function CurriculumView({
               <p className="text-xs text-slate-500 mt-1 mb-4">
                 Tetapkan kelas/rombel beserta wali kelas dari data guru unit pada tahun ajaran ini.
               </p>
-              {unitAcademicYears.length > 0 && (
+              {!readOnly && unitAcademicYears.length > 0 && (
                 <button
                   type="button"
                   onClick={() => onAddClassGroup(currentDefaultAyId)}
@@ -730,7 +742,7 @@ export function CurriculumView({
                     <th className="py-3 px-4">Wali Kelas</th>
                     <th className="py-3 px-4">Ruang</th>
                     <th className="py-3 px-4">Siswa / Kuota</th>
-                    <th className="py-3 px-4 text-right">Aksi</th>
+                    {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100 text-sm">
@@ -762,26 +774,28 @@ export function CurriculumView({
                         <td className="py-3.5 px-4 text-xs font-mono text-slate-800 tabular-nums whitespace-nowrap">
                           {cg.studentCount} / {cg.capacity} siswa
                         </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onEditClassGroup(cg)}
-                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                              aria-label={`Ubah ${cg.name}`}
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteClassGroup(cg)}
-                              className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
-                              aria-label={`Hapus ${cg.name}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
+                        {!readOnly && (
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onEditClassGroup(cg)}
+                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                                aria-label={`Ubah ${cg.name}`}
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteClassGroup(cg)}
+                                className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
+                                aria-label={`Hapus ${cg.name}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -827,7 +841,7 @@ export function CurriculumView({
                 <p className="text-xs text-slate-500 mt-1 mb-4">
                   Tambahkan matapelajaran beserta beban jam per minggu dan guru pengampunya.
                 </p>
-                {unitAcademicYears.length > 0 && (
+                {!readOnly && unitAcademicYears.length > 0 && (
                   <button
                     type="button"
                     onClick={() => onAddSubject(currentDefaultAyId)}
@@ -848,7 +862,7 @@ export function CurriculumView({
                       <th className="py-3 px-4">Cakupan Kelas</th>
                       <th className="py-3 px-4">Beban</th>
                       <th className="py-3 px-4">Guru Pengampu</th>
-                      <th className="py-3 px-4 text-right">Aksi</th>
+                      {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100 text-sm">
@@ -878,26 +892,28 @@ export function CurriculumView({
                           <td className="py-3 px-4 text-xs text-slate-700">
                             {teacher?.fullName || subj.teacherName || 'Belum ditentukan'}
                           </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => onEditSubject(subj)}
-                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                                aria-label={`Ubah ${subj.name}`}
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteSubject(subj)}
-                                className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
-                                aria-label={`Hapus ${subj.name}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
+                          {!readOnly && (
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => onEditSubject(subj)}
+                                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                                  aria-label={`Ubah ${subj.name}`}
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteSubject(subj)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
+                                  aria-label={`Hapus ${subj.name}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -913,6 +929,7 @@ export function CurriculumView({
       {activeTab === 'schedules' && (
         <div className="space-y-4">
           {/* Pengaturan Hari Aktif 1 Minggu */}
+          {!readOnly && (
           <div className="bg-white border border-stone-200 rounded-xl p-4">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <div>
@@ -996,6 +1013,7 @@ export function CurriculumView({
               )}
             </div>
           </div>
+          )}
 
           {/* Filter Bar + Mode Tampilan */}
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1070,7 +1088,7 @@ export function CurriculumView({
                     <p className="text-xs text-slate-500 mt-1 mb-4">
                       Susun jam pelajaran mingguan berdasarkan matapelajaran dan guru unit ini.
                     </p>
-                    {unitAcademicYears.length > 0 && subjects.some((s) => s.unitId === unit.id) && (
+                    {!readOnly && unitAcademicYears.length > 0 && subjects.some((s) => s.unitId === unit.id) && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1149,24 +1167,26 @@ export function CurriculumView({
                                             <span className="inline-block px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200 rounded">
                                               {sch.className}
                                             </span>
-                                            <div className="inline-flex items-center gap-0.5 shrink-0">
-                                              <button
-                                                type="button"
-                                                onClick={() => onEditSchedule(sch)}
-                                                className="p-1 text-slate-400 hover:text-slate-900 hover:bg-white rounded transition-colors"
-                                                aria-label={`Ubah jadwal ${subj?.name || sch.className}`}
-                                              >
-                                                <Edit3 className="w-3 h-3" />
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={() => onDeleteSchedule(sch)}
-                                                className="p-1 text-slate-400 hover:text-rose-700 hover:bg-white rounded transition-colors"
-                                                aria-label={`Hapus jadwal ${subj?.name || sch.className}`}
-                                              >
-                                                <Trash2 className="w-3 h-3" />
-                                              </button>
-                                            </div>
+                                            {!readOnly && (
+                                              <div className="inline-flex items-center gap-0.5 shrink-0">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => onEditSchedule(sch)}
+                                                  className="p-1 text-slate-400 hover:text-slate-900 hover:bg-white rounded transition-colors"
+                                                  aria-label={`Ubah jadwal ${subj?.name || sch.className}`}
+                                                >
+                                                  <Edit3 className="w-3 h-3" />
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => onDeleteSchedule(sch)}
+                                                  className="p-1 text-slate-400 hover:text-rose-700 hover:bg-white rounded transition-colors"
+                                                  aria-label={`Hapus jadwal ${subj?.name || sch.className}`}
+                                                >
+                                                  <Trash2 className="w-3 h-3" />
+                                                </button>
+                                              </div>
+                                            )}
                                           </div>
                                           <p className="font-semibold text-slate-900 text-xs leading-snug mt-1.5">
                                             {subj?.name || 'Matapelajaran'}
@@ -1181,7 +1201,8 @@ export function CurriculumView({
                                       );
                                     })}
 
-                                    {unitAcademicYears.length > 0 &&
+                                    {!readOnly &&
+                                      unitAcademicYears.length > 0 &&
                                       subjects.some((s) => s.unitId === unit.id) && (
                                         <button
                                           type="button"
@@ -1244,7 +1265,7 @@ export function CurriculumView({
                   <p className="text-xs text-slate-500 mt-1 mb-4">
                     Susun jam pelajaran mingguan berdasarkan matapelajaran dan guru unit ini.
                   </p>
-                  {unitAcademicYears.length > 0 && subjects.some((s) => s.unitId === unit.id) && (
+                  {!readOnly && unitAcademicYears.length > 0 && subjects.some((s) => s.unitId === unit.id) && (
                     <button
                       type="button"
                       onClick={() => onAddSchedule(currentDefaultAyId)}
@@ -1265,7 +1286,7 @@ export function CurriculumView({
                         <th className="py-3 px-4">Matapelajaran</th>
                         <th className="py-3 px-4">Guru Pengampu</th>
                         <th className="py-3 px-4">Ruang</th>
-                        <th className="py-3 px-4 text-right">Aksi</th>
+                        {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-100 text-sm">
@@ -1309,26 +1330,28 @@ export function CurriculumView({
                             <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
                               {sch.room}
                             </td>
-                            <td className="py-3 px-4 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => onEditSchedule(sch)}
-                                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                                  aria-label={`Ubah jadwal ${subj?.name || sch.className}`}
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteSchedule(sch)}
-                                  className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
-                                  aria-label={`Hapus jadwal ${subj?.name || sch.className}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
+                            {!readOnly && (
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditSchedule(sch)}
+                                    className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                                    aria-label={`Ubah jadwal ${subj?.name || sch.className}`}
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteSchedule(sch)}
+                                    className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
+                                    aria-label={`Hapus jadwal ${subj?.name || sch.className}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
@@ -1353,7 +1376,7 @@ export function CurriculumView({
                 Tetapkan nilai ketuntasan minimal (KKM/KKTP), bobot penilaian (Formatif, PTS, PAS),
                 serta ringkasan capaian pembelajaran per matapelajaran.
               </p>
-              {unitAcademicYears.length > 0 && unitSubjects.length > 0 && (
+              {!readOnly && unitAcademicYears.length > 0 && unitSubjects.length > 0 && (
                 <button
                   type="button"
                   onClick={() => onAddStandard(currentDefaultAyId)}
@@ -1373,7 +1396,7 @@ export function CurriculumView({
                     <th className="py-3 px-4">Bobot (Frm / PTS / PAS)</th>
                     <th className="py-3 px-4">Fokus Capaian &amp; Silabus (ATP/CP)</th>
                     <th className="py-3 px-4">Status Modul Ajar</th>
-                    <th className="py-3 px-4 text-right">Aksi</th>
+                    {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100 text-sm">
@@ -1416,26 +1439,28 @@ export function CurriculumView({
                             {std.syllabusStatus}
                           </span>
                         </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onEditStandard(std)}
-                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                              aria-label={`Ubah KKM ${subj?.name || ''}`}
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteStandard(std)}
-                              className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
-                              aria-label={`Hapus KKM ${subj?.name || ''}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
+                        {!readOnly && (
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onEditStandard(std)}
+                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                                aria-label={`Ubah KKM ${subj?.name || ''}`}
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteStandard(std)}
+                                className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
+                                aria-label={`Hapus KKM ${subj?.name || ''}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -1482,7 +1507,7 @@ export function CurriculumView({
                 <p className="text-xs text-slate-500 mt-1 mb-4">
                   Catat jadwal awal KBM, PTS, PAS, pembagian rapor, dan hari libur sekolah.
                 </p>
-                {unitAcademicYears.length > 0 && (
+                {!readOnly && unitAcademicYears.length > 0 && (
                   <button
                     type="button"
                     onClick={() => onAddCalendarEvent(currentDefaultAyId)}
@@ -1501,7 +1526,7 @@ export function CurriculumView({
                       <th className="py-3 px-4">Agenda Akademik</th>
                       <th className="py-3 px-4">Kategori</th>
                       <th className="py-3 px-4">Keterangan</th>
-                      <th className="py-3 px-4 text-right">Aksi</th>
+                      {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100 text-sm">
@@ -1540,26 +1565,28 @@ export function CurriculumView({
                           <td className="py-3.5 px-4 text-xs text-slate-600 max-w-md">
                             {ev.notes || '—'}
                           </td>
-                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => onEditCalendarEvent(ev)}
-                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                                aria-label={`Ubah ${ev.title}`}
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteCalendarEvent(ev)}
-                                className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
-                                aria-label={`Hapus ${ev.title}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
+                          {!readOnly && (
+                            <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => onEditCalendarEvent(ev)}
+                                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                                  aria-label={`Ubah ${ev.title}`}
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteCalendarEvent(ev)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
+                                  aria-label={`Hapus ${ev.title}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       );
                     })}

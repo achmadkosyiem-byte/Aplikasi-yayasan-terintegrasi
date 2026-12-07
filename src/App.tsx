@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BookOpen,
   Building2,
   CalendarDays,
   Check,
@@ -10,6 +9,7 @@ import {
   FolderKanban,
   Globe,
   GraduationCap,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -34,6 +34,7 @@ import {
 import {
   AcademicYearModal,
   CalendarEventModal,
+  ChangePasswordModal,
   ClassGroupModal,
   ConfirmModal,
   CurriculumStandardModal,
@@ -44,6 +45,7 @@ import {
   StudentModal,
   SubjectModal,
   TeacherModal,
+  TeacherPasswordModal,
   TransactionModal,
   UnitModal,
 } from './components/Modals';
@@ -67,10 +69,12 @@ import type {
   StructureLevel,
   StudentRecord,
   SubjectRecord,
+  TeacherLoginSummary,
   TeacherRecord,
   UnitMember,
   UnitProgram,
   UnitTransaction,
+  UserRole,
 } from './types/foundation';
 import { AccountsView } from './views/AccountsView';
 import { CurriculumView, type CurriculumSubTab } from './views/CurriculumView';
@@ -84,6 +88,7 @@ import { PublicPortalView } from './views/PublicPortalView';
 import { StructureView } from './views/StructureView';
 import { StudentsView } from './views/StudentsView';
 import { SystemUpdateView } from './views/SystemUpdateView';
+import { TeacherPortalView } from './views/TeacherPortalView';
 import { TeachersView } from './views/TeachersView';
 import { UnitsView } from './views/UnitsView';
 import { UnitWorkspaceView } from './views/UnitWorkspaceView';
@@ -93,6 +98,7 @@ type AppSurface = 'website' | 'login' | 'dashboard';
 
 type ActiveRoute =
   | { kind: 'overview' }
+  | { kind: 'teacher-home' }
   | { kind: 'units' }
   | { kind: 'structure' }
   | { kind: 'teachers' }
@@ -119,6 +125,12 @@ type ActiveModal =
       defaultStructureLevel?: StructureLevel;
     }
   | { type: 'teacher'; teacher?: TeacherRecord | null; defaultUnitId?: string }
+  | {
+      type: 'teacherPassword';
+      teacher: TeacherRecord;
+      summary?: TeacherLoginSummary | null;
+    }
+  | { type: 'changePassword' }
   | { type: 'student'; student?: StudentRecord | null; defaultUnitId?: string }
   | {
       type: 'academicYear';
@@ -181,6 +193,7 @@ export default function App() {
   const [activeUnitId, setActiveUnitId] = useState<string>('');
   const [curriculumTab, setCurriculumTab] = useState<CurriculumSubTab>('academic-years');
   const [db, setDb] = useState<FoundationDatabase | null>(null);
+  const [teacherLogins, setTeacherLogins] = useState<TeacherLoginSummary[]>([]);
   const [loadingDb, setLoadingDb] = useState(false);
   const [printKaldikContext, setPrintKaldikContext] = useState<{
     unit: FoundationUnit;
@@ -209,20 +222,46 @@ export default function App() {
     }
   }, []);
 
-  const loadWorkspaceData = useCallback(async () => {
-    setLoadingDb(true);
-    try {
-      setError(null);
-      const data = await api.getFoundation();
-      setDb(data);
-      return data;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat data dasbor.');
-      return null;
-    } finally {
-      setLoadingDb(false);
+  const refreshTeacherLogins = useCallback(async (roleOverride?: UserRole) => {
+    const targetRole = roleOverride ?? currentUser?.role;
+    if (!targetRole || targetRole === 'GURU') {
+      setTeacherLogins([]);
+      return;
     }
-  }, []);
+    try {
+      const summaries = await api.getTeacherAccounts();
+      setTeacherLogins(summaries);
+    } catch {
+      setTeacherLogins([]);
+    }
+  }, [currentUser?.role]);
+
+  const loadWorkspaceData = useCallback(
+    async (roleOverride?: UserRole) => {
+      setLoadingDb(true);
+      try {
+        setError(null);
+        const data = await api.getFoundation();
+        setDb(data);
+        const targetRole = roleOverride ?? currentUser?.role;
+        if (targetRole && targetRole !== 'GURU') {
+          api
+            .getTeacherAccounts()
+            .then(setTeacherLogins)
+            .catch(() => setTeacherLogins([]));
+        } else {
+          setTeacherLogins([]);
+        }
+        return data;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Gagal memuat data dasbor.');
+        return null;
+      } finally {
+        setLoadingDb(false);
+      }
+    },
+    [currentUser?.role]
+  );
 
   useEffect(() => {
     void loadPublicSite();
@@ -253,11 +292,22 @@ export default function App() {
     setCurrentUser(user);
     setRoleMenuOpen(false);
     setSurface('dashboard');
-    const data = await loadWorkspaceData();
+    const data = await loadWorkspaceData(user.role);
     if (user.role === 'PENGURUS_YAYASAN') {
       setActiveWorkspaceMode('yayasan');
       setActiveUnitId(data?.units?.[0]?.id || '');
       setRoute({ kind: 'overview' });
+    } else if (user.role === 'GURU') {
+      setActiveWorkspaceMode('unit');
+      const matchedTeacher =
+        (user.teacherId ? data?.teachers?.find((t) => t.id === user.teacherId) : undefined) ||
+        data?.teachers?.find(
+          (t) => t.email.trim().toLowerCase() === user.email.trim().toLowerCase()
+        );
+      const firstUnitId =
+        matchedTeacher?.unitId || user.unitIds?.[0] || user.unitId || data?.units?.[0]?.id || '';
+      setActiveUnitId(firstUnitId);
+      setRoute({ kind: 'teacher-home' });
     } else {
       setActiveWorkspaceMode('unit');
       const firstUnitId = user.unitIds?.[0] || user.unitId || data?.units?.[0]?.id || '';
@@ -267,12 +317,14 @@ export default function App() {
   };
 
   const handleEnterAsYayasan = () => {
+    setError(null);
     setActiveWorkspaceMode('yayasan');
     setRoute({ kind: 'overview' });
     setRoleMenuOpen(false);
   };
 
   const handleEnterAsUnit = (unitId: string) => {
+    setError(null);
     setActiveWorkspaceMode('unit');
     setActiveUnitId(unitId);
     setRoute({ kind: 'unit', unitId });
@@ -283,6 +335,8 @@ export default function App() {
     setAuthToken(null);
     setCurrentUser(null);
     setDb(null);
+    setError(null);
+    setTeacherLogins([]);
     setModal(null);
     setMobileMenuOpen(false);
     setRoleMenuOpen(false);
@@ -291,12 +345,14 @@ export default function App() {
   };
 
   const handleSelectUnit = (unitId: string) => {
+    setError(null);
     setActiveUnitId(unitId);
     setRoute({ kind: 'unit', unitId });
     setMobileMenuOpen(false);
   };
 
   const handleNavigate = (next: ActiveRoute) => {
+    setError(null);
     setRoute(next);
     setMobileMenuOpen(false);
   };
@@ -307,7 +363,18 @@ export default function App() {
       : null;
 
   const isYayasanAdmin = currentUser?.role === 'PENGURUS_YAYASAN';
+  const isTeacherUser = currentUser?.role === 'GURU';
   const showFullYayasanNav = isYayasanAdmin && activeWorkspaceMode === 'yayasan';
+  const currentTeacher =
+    isTeacherUser && db && currentUser
+      ? (currentUser.teacherId
+          ? db.teachers.find((t) => t.id === currentUser.teacherId)
+          : undefined) ||
+        db.teachers.find(
+          (t) => t.email.trim().toLowerCase() === currentUser.email.trim().toLowerCase()
+        ) ||
+        null
+      : null;
 
   // Mutation Handlers
   const handleSaveUnit = async (payload: Omit<FoundationUnit, 'id'>) => {
@@ -404,7 +471,9 @@ export default function App() {
     }
   };
 
-  const handleSaveTeacher = async (payload: Omit<TeacherRecord, 'id'>) => {
+  const handleSaveTeacher = async (
+    payload: Omit<TeacherRecord, 'id'> & { loginPassword?: string }
+  ) => {
     setSaving(true);
     try {
       if (modal?.type === 'teacher' && modal.teacher) {
@@ -415,6 +484,7 @@ export default function App() {
         setDb(res.db);
       }
       setModal(null);
+      void refreshTeacherLogins();
       void loadPublicSite();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menyimpan data guru.');
@@ -423,15 +493,49 @@ export default function App() {
     }
   };
 
-  const handleSaveFoundation = async (payload: Partial<FoundationInfo>) => {
+  const handleSaveTeacherPassword = async (payload: {
+    teacherId: string;
+    password: string;
+    role?: UserRole;
+  }) => {
+    setSaving(true);
+    try {
+      await api.setTeacherPassword(payload);
+      await refreshTeacherLogins();
+      setModal(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan kata sandi login guru.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleChangeOwnPassword = async (payload: {
+    currentPassword: string;
+    newPassword: string;
+  }) => {
+    setSaving(true);
+    try {
+      await api.changePassword(payload);
+      setModal(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengubah kata sandi akun.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveFoundation = async (payload: Partial<FoundationInfo>): Promise<boolean> => {
     setSaving(true);
     try {
       const updated = await api.updateFoundation(payload);
       setDb(updated);
       setModal(null);
       void loadPublicSite();
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menyimpan profil yayasan.');
+      return false;
     } finally {
       setSaving(false);
     }
@@ -452,6 +556,9 @@ export default function App() {
           setRoute({ kind: 'overview' });
           setModal(null);
           void loadPublicSite();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus unit.');
+          setModal(null);
         } finally {
           setSaving(false);
         }
@@ -472,6 +579,9 @@ export default function App() {
           setDb(updated);
           setModal(null);
           void loadPublicSite();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus program kerja.');
+          setModal(null);
         } finally {
           setSaving(false);
         }
@@ -490,6 +600,9 @@ export default function App() {
         try {
           const updated = await api.deleteTransaction(txId);
           setDb(updated);
+          setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus transaksi.');
           setModal(null);
         } finally {
           setSaving(false);
@@ -510,6 +623,9 @@ export default function App() {
           const updated = await api.deleteMember(memberId);
           setDb(updated);
           setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus data pejabat/pengurus.');
+          setModal(null);
         } finally {
           setSaving(false);
         }
@@ -528,6 +644,9 @@ export default function App() {
         try {
           const updated = await api.deleteStudent(studentId);
           setDb(updated);
+          setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus data siswa.');
           setModal(null);
         } finally {
           setSaving(false);
@@ -549,7 +668,11 @@ export default function App() {
           const updated = await api.deleteTeacher(teacherId);
           setDb(updated);
           setModal(null);
+          void refreshTeacherLogins();
           void loadPublicSite();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus data guru.');
+          setModal(null);
         } finally {
           setSaving(false);
         }
@@ -598,6 +721,9 @@ export default function App() {
           const updated = await api.deleteAcademicYear(ay.id);
           setDb(updated);
           setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus tahun ajaran.');
+          setModal(null);
         } finally {
           setSaving(false);
         }
@@ -634,6 +760,9 @@ export default function App() {
         try {
           const updated = await api.deleteSubject(subject.id);
           setDb(updated);
+          setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus matapelajaran.');
           setModal(null);
         } finally {
           setSaving(false);
@@ -672,6 +801,9 @@ export default function App() {
           const updated = await api.deleteSchedule(schedule.id);
           setDb(updated);
           setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus jadwal pelajaran.');
+          setModal(null);
         } finally {
           setSaving(false);
         }
@@ -708,6 +840,9 @@ export default function App() {
         try {
           const updated = await api.deleteClassGroup(cg.id);
           setDb(updated);
+          setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus rombongan belajar.');
           setModal(null);
         } finally {
           setSaving(false);
@@ -746,6 +881,9 @@ export default function App() {
           const updated = await api.deleteCurriculumStandard(standard.id);
           setDb(updated);
           setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus standar KKM & silabus.');
+          setModal(null);
         } finally {
           setSaving(false);
         }
@@ -782,6 +920,9 @@ export default function App() {
         try {
           const updated = await api.deleteCalendarEvent(event.id);
           setDb(updated);
+          setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus agenda kalender akademik.');
           setModal(null);
         } finally {
           setSaving(false);
@@ -915,6 +1056,9 @@ export default function App() {
           const updated = await api.deletePpdbRegistration(reg.id);
           setDb(updated);
           setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus data pendaftar PPDB.');
+          setModal(null);
         } finally {
           setSaving(false);
         }
@@ -982,6 +1126,9 @@ export default function App() {
       : db.members.filter((m) => !currentRoleUnitId || m.unitId === currentRoleUnitId);
 
   const getHeaderAction = () => {
+    if (isTeacherUser || route.kind === 'teacher-home') {
+      return null;
+    }
     if (route.kind === 'students') {
       return {
         label: '+ Tambah Siswa',
@@ -1132,24 +1279,21 @@ export default function App() {
           }
         : null;
     }
-    if (
-      route.kind === 'public' ||
-      route.kind === 'accounts' ||
-      route.kind === 'update' ||
-      route.kind === 'ppdb'
-    ) {
-      return null;
+    if (route.kind === 'overview' && showFullYayasanNav) {
+      return {
+        label: '+ Tambah Unit',
+        onClick: () => setModal({ type: 'unit', unit: null }),
+      };
     }
-    return {
-      label: '+ Tambah Unit',
-      onClick: () => setModal({ type: 'unit', unit: null }),
-    };
+    return null;
   };
 
   const getBreadcrumbLabel = () => {
     switch (route.kind) {
       case 'overview':
         return 'Ikhtisar Yayasan';
+      case 'teacher-home':
+        return 'Portal Guru';
       case 'units':
         return 'Unit/Lembaga';
       case 'structure':
@@ -1171,7 +1315,7 @@ export default function App() {
       case 'accounts':
         return isYayasanAdmin ? 'Akun & Pesan Website' : 'Pesan Masuk Unit';
       case 'public':
-        return 'Profil Lembaga';
+        return 'Pengaturan Website & Profil Yayasan';
       case 'update':
         return 'Update Aplikasi (GitHub)';
       case 'unit':
@@ -1182,9 +1326,13 @@ export default function App() {
   const headerAction = getHeaderAction();
   const currentRoleShortLabel = showFullYayasanNav
     ? 'Pengurus Yayasan'
-    : currentRoleUnit
-      ? `Pengurus Unit · ${currentRoleUnit.unitType ? currentRoleUnit.unitType.split(' (')[0] : currentRoleUnit.code}`
-      : 'Pengurus Unit';
+    : isTeacherUser
+      ? currentRoleUnit
+        ? `Guru · ${currentRoleUnit.unitType ? currentRoleUnit.unitType.split(' (')[0] : currentRoleUnit.code}`
+        : 'Guru Yayasan'
+      : currentRoleUnit
+        ? `Pengurus Unit · ${currentRoleUnit.unitType ? currentRoleUnit.unitType.split(' (')[0] : currentRoleUnit.code}`
+        : 'Pengurus Unit';
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-stone-200">
@@ -1196,7 +1344,9 @@ export default function App() {
             handleNavigate(
               showFullYayasanNav
                 ? { kind: 'overview' }
-                : { kind: 'unit', unitId: currentRoleUnitId }
+                : isTeacherUser
+                  ? { kind: 'teacher-home' }
+                  : { kind: 'unit', unitId: currentRoleUnitId }
             )
           }
           className="inline-flex items-center gap-2.5 text-left min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-800 rounded"
@@ -1240,7 +1390,7 @@ export default function App() {
               { id: 'programs' as const, label: 'Program Lintas Unit', icon: FolderKanban },
               { id: 'finance' as const, label: 'Keuangan Konsolidasi', icon: Wallet },
               { id: 'accounts' as const, label: 'Akun & Pesan Website', icon: ShieldCheck },
-              { id: 'public' as const, label: 'Profil Lembaga', icon: BookOpen },
+              { id: 'public' as const, label: 'Pengaturan Website', icon: Globe },
               { id: 'update' as const, label: 'Update Aplikasi', icon: RefreshCw },
             ].map((item) => {
               const Icon = item.icon;
@@ -1271,6 +1421,96 @@ export default function App() {
                 </button>
               );
             })}
+          </div>
+        ) : isTeacherUser ? (
+          <div className="space-y-1">
+            <p className="px-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider mb-2">
+              Menu Guru Yayasan
+            </p>
+            <button
+              type="button"
+              onClick={() => handleNavigate({ kind: 'teacher-home' })}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors text-left whitespace-nowrap ${
+                route.kind === 'teacher-home'
+                  ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                  : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 font-medium'
+              }`}
+            >
+              <LayoutDashboard
+                className={`w-4 h-4 shrink-0 ${
+                  route.kind === 'teacher-home' ? 'text-emerald-800' : 'text-slate-400'
+                }`}
+              />
+              <span className="truncate">Portal Guru</span>
+            </button>
+            {currentRoleUnitId && (
+              <button
+                type="button"
+                onClick={() => handleSelectUnit(currentRoleUnitId)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors text-left whitespace-nowrap ${
+                  route.kind === 'unit'
+                    ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                    : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 font-medium'
+                }`}
+              >
+                <Building2
+                  className={`w-4 h-4 shrink-0 ${
+                    route.kind === 'unit' ? 'text-emerald-800' : 'text-slate-400'
+                  }`}
+                />
+                <span className="truncate">Profil Unit &amp; Struktur</span>
+              </button>
+            )}
+            {currentRoleUnit?.category === 'Formal' && (
+              <button
+                type="button"
+                onClick={() => handleNavigate({ kind: 'curriculum' })}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors text-left whitespace-nowrap ${
+                  route.kind === 'curriculum'
+                    ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                    : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 font-medium'
+                }`}
+              >
+                <CalendarDays
+                  className={`w-4 h-4 shrink-0 ${
+                    route.kind === 'curriculum' ? 'text-emerald-800' : 'text-slate-400'
+                  }`}
+                />
+                <span className="truncate">Kurikulum &amp; Jadwal</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleNavigate({ kind: 'students' })}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors text-left whitespace-nowrap ${
+                route.kind === 'students'
+                  ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                  : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 font-medium'
+              }`}
+            >
+              <GraduationCap
+                className={`w-4 h-4 shrink-0 ${
+                  route.kind === 'students' ? 'text-emerald-800' : 'text-slate-400'
+                }`}
+              />
+              <span className="truncate">Data Siswa Unit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate({ kind: 'ppdb' })}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors text-left whitespace-nowrap ${
+                route.kind === 'ppdb'
+                  ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                  : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 font-medium'
+              }`}
+            >
+              <ClipboardCheck
+                className={`w-4 h-4 shrink-0 ${
+                  route.kind === 'ppdb' ? 'text-emerald-800' : 'text-slate-400'
+                }`}
+              />
+              <span className="truncate">PPDB Unit</span>
+            </button>
           </div>
         ) : (
           <div className="space-y-1">
@@ -1365,18 +1605,38 @@ export default function App() {
         <div className="min-w-0">
           <p className="text-xs font-semibold text-slate-900 truncate">{currentUser.fullName}</p>
           <p className="text-[11px] text-slate-500 truncate">
-            {showFullYayasanNav ? 'Mode: Pengurus Yayasan' : 'Mode: Pengurus Unit'}
+            {showFullYayasanNav
+              ? 'Mode: Pengurus Yayasan'
+              : isTeacherUser
+                ? 'Mode: Guru Yayasan'
+                : 'Mode: Pengurus Unit'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="p-2 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
-          aria-label="Keluar dari akun"
-          title="Keluar"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {currentUser.id !== 'env-admin' && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setModal({ type: 'changePassword' });
+              }}
+              className="p-2 text-slate-500 hover:text-emerald-800 hover:bg-emerald-50 rounded-lg transition-colors"
+              aria-label="Ubah kata sandi akun"
+              title="Ubah Kata Sandi"
+            >
+              <KeyRound className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="p-2 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors"
+            aria-label="Keluar dari akun"
+            title="Keluar"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -1423,7 +1683,9 @@ export default function App() {
                   handleNavigate(
                     showFullYayasanNav
                       ? { kind: 'overview' }
-                      : { kind: 'unit', unitId: currentRoleUnitId }
+                      : isTeacherUser
+                        ? { kind: 'teacher-home' }
+                        : { kind: 'unit', unitId: currentRoleUnitId }
                   )
                 }
                 className="text-slate-500 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 hidden sm:inline"
@@ -1515,7 +1777,11 @@ export default function App() {
 
                   <div className="p-2">
                     <p className="px-3 py-1 text-[11px] font-medium text-slate-400 uppercase tracking-wider">
-                      {isYayasanAdmin ? 'Masuk sebagai Pengurus Unit' : 'Unit Penempatan Anda'}
+                      {isYayasanAdmin
+                        ? 'Masuk sebagai Pengurus Unit'
+                        : isTeacherUser
+                          ? 'Unit Penempatan Guru'
+                          : 'Unit Penempatan Anda'}
                     </p>
                     <div className="max-h-64 overflow-y-auto space-y-0.5 mt-1">
                       {(db?.units || []).map((unit) => {
@@ -1558,6 +1824,22 @@ export default function App() {
                       )}
                     </div>
                   </div>
+                  {currentUser.id !== 'env-admin' && (
+                    <div className="p-2 border-t border-stone-200 bg-slate-50/70">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setRoleMenuOpen(false);
+                          setModal({ type: 'changePassword' });
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-white rounded-lg transition-colors text-left"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
+                        <span>Ubah Kata Sandi Akun</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1623,6 +1905,40 @@ export default function App() {
                 />
               )}
 
+              {route.kind === 'teacher-home' && isTeacherUser && (
+                <TeacherPortalView
+                  currentUser={currentUser}
+                  teacher={currentTeacher}
+                  unit={currentRoleUnit}
+                  members={scopedMembersForRole}
+                  subjects={(db.subjects || []).filter((s) => s.unitId === currentRoleUnitId)}
+                  classGroups={(db.classGroups || []).filter(
+                    (cg) => cg.unitId === currentRoleUnitId
+                  )}
+                  schedules={(db.schedules || []).filter((sch) => sch.unitId === currentRoleUnitId)}
+                  ppdbConfigs={(db.ppdbConfigs || []).filter(
+                    (cfg) => cfg.unitId === currentRoleUnitId
+                  )}
+                  studentsCount={
+                    (db.students || []).filter(
+                      (s) =>
+                        s.unitId === currentRoleUnitId ||
+                        (Array.isArray(s.unitIds) && s.unitIds.includes(currentRoleUnitId))
+                    ).length
+                  }
+                  onChangePassword={() => setModal({ type: 'changePassword' })}
+                  onOpenRoute={(target) => {
+                    if (target === 'unit') {
+                      if (currentRoleUnitId) {
+                        handleSelectUnit(currentRoleUnitId);
+                      }
+                    } else {
+                      handleNavigate({ kind: target });
+                    }
+                  }}
+                />
+              )}
+
               {route.kind === 'units' && (
                 <UnitsView
                   units={db.units}
@@ -1668,6 +1984,7 @@ export default function App() {
                   units={scopedUnitsForRole}
                   teachers={scopedTeachersForRole}
                   members={scopedMembersForRole}
+                  teacherLogins={teacherLogins}
                   isYayasanAdmin={Boolean(showFullYayasanNav)}
                   onAddTeacher={(defaultUnitId) =>
                     setModal({
@@ -1690,6 +2007,12 @@ export default function App() {
                     })
                   }
                   onEditMember={(member) => setModal({ type: 'member', member })}
+                  onManageTeacherLogin={
+                    !isTeacherUser
+                      ? (teacher, summary) =>
+                          setModal({ type: 'teacherPassword', teacher, summary })
+                      : undefined
+                  }
                   onSelectUnit={handleSelectUnit}
                 />
               )}
@@ -1704,6 +2027,7 @@ export default function App() {
                   standards={db.curriculumStandards || []}
                   calendarEvents={db.calendarEvents || []}
                   teachers={scopedTeachersForRole}
+                  readOnly={isTeacherUser}
                   activeTab={curriculumTab}
                   onChangeTab={setCurriculumTab}
                   onAddAcademicYear={() => {
@@ -1821,6 +2145,8 @@ export default function App() {
                   teachers={scopedTeachersForRole}
                   members={scopedMembersForRole}
                   isYayasanAdmin={Boolean(showFullYayasanNav)}
+                  isTeacherMode={isTeacherUser}
+                  currentTeacherId={currentTeacher?.id}
                   defaultUnitId={currentRoleUnitId || scopedUnitsForRole[0]?.id}
                   onSaveConfig={handleSavePpdbConfig}
                   onUpdateStatus={handleUpdatePpdbStatus}
@@ -1842,9 +2168,10 @@ export default function App() {
 
               {route.kind === 'students' && (
                 <StudentsView
-                  units={db.units}
+                  units={!showFullYayasanNav ? scopedUnitsForRole : db.units}
                   allUnitLabels={publicSite?.units || db.units}
                   students={db.students || []}
+                  readOnly={isTeacherUser}
                   onAddStudent={() =>
                     setModal({
                       type: 'student',
@@ -1866,6 +2193,7 @@ export default function App() {
                   members={db.members.filter((m) => m.unitId === activeUnit.id)}
                   teachers={(db.teachers || []).filter((t) => t.unitId === activeUnit.id)}
                   isYayasanAdmin={Boolean(showFullYayasanNav)}
+                  readOnly={isTeacherUser}
                   backLabel={
                     activeWorkspaceMode === 'yayasan'
                       ? 'Kembali ke Daftar Unit/Lembaga'
@@ -1963,14 +2291,24 @@ export default function App() {
               )}
 
               {route.kind === 'accounts' && (
-                <AccountsView currentUser={currentUser} units={db.units} />
+                <AccountsView
+                  currentUser={currentUser}
+                  units={db.units}
+                  teachers={db.teachers || []}
+                />
               )}
 
               {route.kind === 'public' && showFullYayasanNav && (
                 <PublicPortalView
                   db={db}
+                  saving={saving}
                   onSelectUnit={handleSelectUnit}
                   onEditFoundation={() => setModal({ type: 'foundation' })}
+                  onSaveFoundation={handleSaveFoundation}
+                  onOpenWebsite={() => {
+                    void loadPublicSite();
+                    setSurface('website');
+                  }}
                 />
               )}
 
@@ -1984,6 +2322,8 @@ export default function App() {
       {modal?.type === 'unit' && (
         <UnitModal
           initialUnit={modal.unit}
+          teachers={db?.teachers || []}
+          allUnits={db?.units || []}
           canEditLeadership={Boolean(showFullYayasanNav)}
           onClose={() => setModal(null)}
           onSubmit={handleSaveUnit}
@@ -1993,7 +2333,7 @@ export default function App() {
 
       {modal?.type === 'program' && db && (
         <ProgramModal
-          units={db.units}
+          units={!showFullYayasanNav ? scopedUnitsForRole : db.units}
           defaultUnitId={modal.defaultUnitId}
           onClose={() => setModal(null)}
           onSubmit={handleSaveProgram}
@@ -2003,7 +2343,7 @@ export default function App() {
 
       {modal?.type === 'transaction' && db && (
         <TransactionModal
-          units={db.units}
+          units={!showFullYayasanNav ? scopedUnitsForRole : db.units}
           defaultUnitId={modal.defaultUnitId}
           onClose={() => setModal(null)}
           onSubmit={handleSaveTransaction}
@@ -2041,7 +2381,7 @@ export default function App() {
 
       {modal?.type === 'student' && db && (
         <StudentModal
-          units={db.units}
+          units={!showFullYayasanNav ? scopedUnitsForRole : db.units}
           initialStudent={modal.student}
           defaultUnitId={modal.defaultUnitId}
           onClose={() => setModal(null)}
@@ -2133,6 +2473,26 @@ export default function App() {
           foundation={db.foundation}
           onClose={() => setModal(null)}
           onSubmit={handleSaveFoundation}
+          saving={saving}
+        />
+      )}
+
+      {modal?.type === 'teacherPassword' && (
+        <TeacherPasswordModal
+          teacher={modal.teacher}
+          loginSummary={modal.summary}
+          canChangeRole={Boolean(isYayasanAdmin)}
+          onClose={() => setModal(null)}
+          onSubmit={handleSaveTeacherPassword}
+          saving={saving}
+        />
+      )}
+
+      {modal?.type === 'changePassword' && (
+        <ChangePasswordModal
+          userFullName={currentUser.fullName}
+          onClose={() => setModal(null)}
+          onSubmit={handleChangeOwnPassword}
           saving={saving}
         />
       )}

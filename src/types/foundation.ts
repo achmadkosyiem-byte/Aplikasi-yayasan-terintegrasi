@@ -10,7 +10,7 @@ export type ProgramStatus = 'Perencanaan' | 'Berjalan' | 'Selesai';
 
 export type TransactionType = 'Pemasukan' | 'Pengeluaran';
 
-export type UserRole = 'PENGURUS_YAYASAN' | 'PENGURUS_UNIT';
+export type UserRole = 'PENGURUS_YAYASAN' | 'PENGURUS_UNIT' | 'GURU';
 
 export type ScholarshipStatus = 'Beasiswa Penuh' | 'Subsidi Sebagian' | 'Reguler';
 
@@ -35,6 +35,7 @@ export interface AuthUser {
   role: UserRole;
   unitId?: string;
   unitIds?: string[];
+  teacherId?: string;
 }
 
 export interface AuthStatus {
@@ -49,7 +50,20 @@ export interface UserAccountSummary {
   role: UserRole;
   unitId?: string;
   unitIds?: string[];
+  teacherId?: string;
   createdAt: string;
+}
+
+export interface TeacherLoginSummary {
+  teacherId: string;
+  nip: string;
+  fullName: string;
+  unitId: string;
+  email: string;
+  teacherStatus: TeacherStatus;
+  hasAccount: boolean;
+  accountId?: string;
+  accountRole?: UserRole;
 }
 
 export interface PublicInquiry {
@@ -60,6 +74,25 @@ export interface PublicInquiry {
   message: string;
   status: 'Baru' | 'Ditindaklanjuti';
   createdAt: string;
+}
+
+export interface WebsiteDisplayConfig {
+  showHeroSection: boolean;
+  showHeroPpdbButton: boolean;
+  showStatsStrip: boolean;
+  showBudgetStat: boolean;
+  showAboutSection: boolean;
+  showOrgStructure: boolean;
+  showUnitsSection: boolean;
+  showProgramsSection: boolean;
+  showProgramProgress: boolean;
+  showPpdbSection: boolean;
+  showPpdbCommittee: boolean;
+  showContactSection: boolean;
+  showCentralBoard: boolean;
+  showContactForm: boolean;
+  showLoginButton: boolean;
+  hiddenUnitIds: string[];
 }
 
 export interface FoundationInfo {
@@ -73,8 +106,11 @@ export interface FoundationInfo {
   phone: string;
   vision: string;
   mission: string[];
+  heroGreeting?: string;
+  heroTitle?: string;
   heroImage: string;
   logoUrl?: string;
+  websiteConfig?: WebsiteDisplayConfig;
 }
 
 export interface FoundationUnit {
@@ -84,6 +120,7 @@ export interface FoundationUnit {
   category: UnitCategory;
   unitType?: string;
   headName: string;
+  headTeacherId?: string;
   location: string;
   establishedYear: number;
   status: UnitStatus;

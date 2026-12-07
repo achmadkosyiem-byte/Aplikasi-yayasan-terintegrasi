@@ -1,82 +1,23 @@
-import { Printer, X } from 'lucide-react';
+import { useState } from 'react';
+import { CheckCircle2, Download, Info, Printer, X } from 'lucide-react';
 import { FoundationLogo } from './FoundationLogo';
 import { formatIDR } from '../lib/format';
+import { downloadPpdbPaymentReceiptPdf, downloadPpdbRegistrationSlipPdf } from '../lib/pdfExport';
+import {
+  formatTanggalIndo,
+  terbilangIDR,
+  type PrintableRegistrationData,
+} from '../lib/ppdbPrintHelpers';
+import { triggerPrintWithFeedback } from '../lib/printHelper';
 import type {
   FoundationInfo,
   FoundationUnit,
   PpdbRegistration,
-  PublicPpdbSlipSummary,
 } from '../types/foundation';
 
-function formatTanggalIndo(isoOrDate: string): string {
-  const dt = new Date(isoOrDate);
-  if (Number.isNaN(dt.getTime())) return isoOrDate || '-';
-  return dt.toLocaleDateString('id-ID', {
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric',
-  });
-}
+export { terbilangIDR, type PrintableRegistrationData };
 
-function terbilangSatuan(n: number): string {
-  const kata = [
-    '',
-    'Satu',
-    'Dua',
-    'Tiga',
-    'Empat',
-    'Lima',
-    'Enam',
-    'Tujuh',
-    'Delapan',
-    'Sembilan',
-    'Sepuluh',
-    'Sebelas',
-  ];
-  if (n < 12) return kata[n];
-  if (n < 20) return `${kata[n - 10]} Belas`;
-  if (n < 100) {
-    const puluhan = Math.floor(n / 10);
-    const sisa = n % 10;
-    return `${kata[puluhan]} Puluh${sisa > 0 ? ' ' + terbilangSatuan(sisa) : ''}`;
-  }
-  if (n < 200) {
-    const sisa = n - 100;
-    return `Seratus${sisa > 0 ? ' ' + terbilangSatuan(sisa) : ''}`;
-  }
-  if (n < 1000) {
-    const ratusan = Math.floor(n / 100);
-    const sisa = n % 100;
-    return `${kata[ratusan]} Ratus${sisa > 0 ? ' ' + terbilangSatuan(sisa) : ''}`;
-  }
-  if (n < 2000) {
-    const sisa = n - 1000;
-    return `Seribu${sisa > 0 ? ' ' + terbilangSatuan(sisa) : ''}`;
-  }
-  if (n < 1000000) {
-    const ribuan = Math.floor(n / 1000);
-    const sisa = n % 1000;
-    return `${terbilangSatuan(ribuan)} Ribu${sisa > 0 ? ' ' + terbilangSatuan(sisa) : ''}`;
-  }
-  if (n < 1000000000) {
-    const jutaan = Math.floor(n / 1000000);
-    const sisa = n % 1000000;
-    return `${terbilangSatuan(jutaan)} Juta${sisa > 0 ? ' ' + terbilangSatuan(sisa) : ''}`;
-  }
-  const milyar = Math.floor(n / 1000000000);
-  const sisa = n % 1000000000;
-  return `${terbilangSatuan(milyar)} Miliar${sisa > 0 ? ' ' + terbilangSatuan(sisa) : ''}`;
-}
 
-export function terbilangIDR(amount: number): string {
-  const clean = Math.max(0, Math.floor(Number(amount) || 0));
-  if (clean === 0) return 'Nol Rupiah (Bebas Biaya / Beasiswa)';
-  return `${terbilangSatuan(clean).trim()} Rupiah`;
-}
-
-export type PrintableRegistrationData =
-  | { kind: 'full'; registration: PpdbRegistration; units: FoundationUnit[] }
-  | { kind: 'public'; slip: PublicPpdbSlipSummary };
 
 interface PpdbRegistrationSlipSheetProps {
   foundation: FoundationInfo;
@@ -318,42 +259,106 @@ export function PpdbRegistrationSlipModal({
   data,
   onClose,
 }: PpdbRegistrationSlipModalProps) {
+  const [savingPdf, setSavingPdf] = useState(false);
+  const [savedFileName, setSavedFileName] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [printBlockedHint, setPrintBlockedHint] = useState(false);
+
+  const handleSavePdf = async () => {
+    setSavingPdf(true);
+    setSavedFileName(null);
+    setSaveError(null);
+    try {
+      const fileName = await downloadPpdbRegistrationSlipPdf(foundation, data);
+      setSavedFileName(fileName);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Gagal membuat atau mengunduh file PDF bukti pendaftaran.'
+      );
+    } finally {
+      setSavingPdf(false);
+    }
+  };
+
+  const handlePrint = async () => {
+    setPrintBlockedHint(false);
+    const ok = await triggerPrintWithFeedback();
+    if (!ok) {
+      setPrintBlockedHint(true);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 print:hidden"
+      className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 print:hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Cetak Bukti Pendaftaran PPDB"
     >
       <div className="bg-white border border-stone-300 rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 bg-[#fbf9f4] border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Pratinjau Cetak Bukti Pendaftaran PPDB
-            </h3>
-            <p className="text-xs text-slate-500">
-              Simpan sebagai PDF atau cetak sebagai bukti pendaftaran resmi untuk proses verifikasi
-              unit.
-            </p>
+        <div className="px-5 py-3.5 bg-[#fbf9f4] border-b border-stone-200 space-y-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Pratinjau Cetak &amp; Simpan Bukti Pendaftaran PPDB
+              </h3>
+              <p className="text-xs text-slate-500">
+                Simpan langsung sebagai file PDF atau cetak sebagai bukti pendaftaran resmi.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={savingPdf}
+                onClick={() => void handleSavePdf()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{savingPdf ? 'Menyimpan PDF...' : 'Simpan PDF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handlePrint()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Tutup</span>
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Cetak / Simpan PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Tutup</span>
-            </button>
-          </div>
+
+          {savedFileName && (
+            <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-800 shrink-0" />
+              <span>
+                File PDF berhasil disimpan/diunduh: <strong>{savedFileName}</strong>
+              </span>
+            </div>
+          )}
+
+          {saveError && (
+            <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+              {saveError}
+            </div>
+          )}
+
+          {printBlockedHint && (
+            <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-950">
+              <Info className="w-4 h-4 text-amber-800 shrink-0" />
+              <span>
+                Dialog cetak browser diblokir oleh mode pratinjau/iframe. Silakan klik tombol{' '}
+                <strong>Simpan PDF</strong> di atas untuk mengunduh dokumen resmi ke perangkat Anda.
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto bg-stone-100 p-4 sm:p-6">
@@ -513,42 +518,107 @@ export function PpdbPaymentReceiptModal({
   units,
   onClose,
 }: PpdbPaymentReceiptModalProps) {
+  const [savingPdf, setSavingPdf] = useState(false);
+  const [savedFileName, setSavedFileName] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [printBlockedHint, setPrintBlockedHint] = useState(false);
+
+  const handleSavePdf = async () => {
+    setSavingPdf(true);
+    setSavedFileName(null);
+    setSaveError(null);
+    try {
+      const fileName = await downloadPpdbPaymentReceiptPdf(foundation, registration, units);
+      setSavedFileName(fileName);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Gagal membuat atau mengunduh file PDF kwitansi.'
+      );
+    } finally {
+      setSavingPdf(false);
+    }
+  };
+
+  const handlePrint = async () => {
+    setPrintBlockedHint(false);
+    const ok = await triggerPrintWithFeedback();
+    if (!ok) {
+      setPrintBlockedHint(true);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 print:hidden"
+      className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 print:hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Cetak Kwitansi Pembayaran PPDB"
     >
       <div className="bg-white border border-stone-300 rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 bg-[#fbf9f4] border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Kwitansi Pembayaran PPDB — {registration.treasurerVerification?.receiptNumber}
-            </h3>
-            <p className="text-xs text-slate-500">
-              Status cetak kwitansi sudah tercatat. Setelah dicetak, Tim Verifikasi PPDB unit dapat
-              melanjutkan verifikasi berkas.
-            </p>
+        <div className="px-5 py-3.5 bg-[#fbf9f4] border-b border-stone-200 space-y-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Kwitansi Pembayaran PPDB — {registration.treasurerVerification?.receiptNumber}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Status cetak kwitansi sudah tercatat. Setelah dicetak/disimpan, Tim Verifikasi PPDB
+                unit dapat melanjutkan verifikasi berkas.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={savingPdf}
+                onClick={() => void handleSavePdf()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{savingPdf ? 'Menyimpan PDF...' : 'Simpan PDF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handlePrint()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Tutup</span>
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Cetak Kwitansi / PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Tutup</span>
-            </button>
-          </div>
+
+          {savedFileName && (
+            <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-800 shrink-0" />
+              <span>
+                Kwitansi PDF berhasil disimpan/diunduh: <strong>{savedFileName}</strong>
+              </span>
+            </div>
+          )}
+
+          {saveError && (
+            <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+              {saveError}
+            </div>
+          )}
+
+          {printBlockedHint && (
+            <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-950">
+              <Info className="w-4 h-4 text-amber-800 shrink-0" />
+              <span>
+                Dialog cetak browser diblokir oleh mode pratinjau/iframe. Silakan klik tombol{' '}
+                <strong>Simpan PDF</strong> di atas untuk mengunduh kwitansi resmi.
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto bg-stone-100 p-4 sm:p-6">

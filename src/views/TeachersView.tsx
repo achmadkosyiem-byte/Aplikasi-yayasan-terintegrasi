@@ -1,17 +1,24 @@
-import { useMemo, useState } from 'react';
-import { Briefcase, Edit3, Plus, Search, Trash2, Users } from 'lucide-react';
-import type { FoundationUnit, TeacherRecord, UnitMember } from '../types/foundation';
+import { useEffect, useMemo, useState } from 'react';
+import { Briefcase, Edit3, KeyRound, Plus, Search, Trash2, Users } from 'lucide-react';
+import type {
+  FoundationUnit,
+  TeacherLoginSummary,
+  TeacherRecord,
+  UnitMember,
+} from '../types/foundation';
 
 interface TeachersViewProps {
   units: FoundationUnit[];
   teachers: TeacherRecord[];
   members: UnitMember[];
+  teacherLogins?: TeacherLoginSummary[];
   isYayasanAdmin: boolean;
   onAddTeacher: (defaultUnitId?: string) => void;
   onEditTeacher: (teacher: TeacherRecord) => void;
   onDeleteTeacher: (id: string) => void;
   onAssignPosition: (teacher: TeacherRecord) => void;
   onEditMember: (member: UnitMember) => void;
+  onManageTeacherLogin?: (teacher: TeacherRecord, summary?: TeacherLoginSummary) => void;
   onSelectUnit: (unitId: string) => void;
 }
 
@@ -19,12 +26,14 @@ export function TeachersView({
   units,
   teachers,
   members,
+  teacherLogins = [],
   isYayasanAdmin,
   onAddTeacher,
   onEditTeacher,
   onDeleteTeacher,
   onAssignPosition,
   onEditMember,
+  onManageTeacherLogin,
   onSelectUnit,
 }: TeachersViewProps) {
   const [unitFilter, setUnitFilter] = useState<string>(
@@ -32,7 +41,21 @@ export function TeachersView({
   );
   const [query, setQuery] = useState('');
 
+  useEffect(() => {
+    if (!isYayasanAdmin && units.length === 1) {
+      setUnitFilter(units[0].id);
+      return;
+    }
+    if (unitFilter !== 'ALL' && !units.some((u) => u.id === unitFilter)) {
+      setUnitFilter('ALL');
+    }
+  }, [isYayasanAdmin, units, unitFilter]);
+
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
+  const loginMap = useMemo(
+    () => new Map(teacherLogins.map((item) => [item.teacherId, item])),
+    [teacherLogins]
+  );
 
   // Map each teacher to their structural positions in the unit
   const teacherPositionsMap = useMemo(() => {
@@ -61,6 +84,7 @@ export function TeachersView({
         const matches =
           t.fullName.toLowerCase().includes(q) ||
           t.nip.toLowerCase().includes(q) ||
+          t.email.toLowerCase().includes(q) ||
           t.subject.toLowerCase().includes(q) ||
           unitName.includes(q) ||
           positions.includes(q);
@@ -86,12 +110,11 @@ export function TeachersView({
             className="text-2xl font-semibold text-slate-900 mt-1"
             style={{ fontFamily: 'var(--font-display)' }}
           >
-            Data Guru &amp; Penugasan Jabatan Unit
+            Data Guru &amp; Akses Login Pendidik
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Daftar guru di setiap unit. Pengurus Unit dapat menyusun struktur dan menambah jabatan
-            tambahan kepada guru di unitnya (kecuali Kepala Unit &amp; Pengurus Unit yang ditetapkan
-            Pengurus Yayasan).
+            Daftar guru yayasan beserta status akun loginnya. Seluruh guru dapat masuk ke Portal Guru
+            melalui sandi yang ditetapkan admin atau aktivasi mandiri memakai Email &amp; NIP.
           </p>
         </div>
 
@@ -144,7 +167,7 @@ export function TeachersView({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Cari nama guru, NIP, mapel, atau jabatan..."
+            placeholder="Cari nama guru, NIP, email, mapel, atau jabatan..."
             className="pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800 w-72 sm:w-80"
           />
         </div>
@@ -185,11 +208,11 @@ export function TeachersView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs text-slate-500 font-medium">
-                  <th className="py-3 px-4">Nama Guru &amp; NIP</th>
+                  <th className="py-3 px-4">Nama Guru, NIP &amp; Email</th>
                   <th className="py-3 px-4">Unit / Lembaga</th>
                   <th className="py-3 px-4">Bidang Ajar / Mapel</th>
                   <th className="py-3 px-4">Jabatan di Struktur Unit</th>
-                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Status &amp; Login</th>
                   <th className="py-3 px-4 text-right">Penugasan &amp; Aksi</th>
                 </tr>
               </thead>
@@ -197,6 +220,8 @@ export function TeachersView({
                 {filtered.map((teacher) => {
                   const unit = unitMap.get(teacher.unitId);
                   const positions = teacherPositionsMap.get(teacher.id) || [];
+                  const loginInfo = loginMap.get(teacher.id);
+                  const hasValidEmail = Boolean(teacher.email && teacher.email.includes('@'));
                   return (
                     <tr key={teacher.id} className="hover:bg-slate-50/70 transition-colors align-top">
                       <td className="py-3.5 px-4">
@@ -204,6 +229,9 @@ export function TeachersView({
                         <p className="text-xs font-mono text-slate-500 mt-0.5">
                           {teacher.nip}
                           {teacher.education ? ` · ${teacher.education}` : ''}
+                        </p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {teacher.email || <span className="text-amber-700">Email belum diisi</span>}
                         </p>
                       </td>
                       <td className="py-3.5 px-4 text-xs">
@@ -261,18 +289,44 @@ export function TeachersView({
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 text-xs whitespace-nowrap">
-                        <span
-                          className={`font-medium ${
-                            teacher.status === 'Aktif'
-                              ? 'text-emerald-800'
-                              : teacher.status === 'Cuti'
-                                ? 'text-amber-700'
-                                : 'text-slate-500'
-                          }`}
-                        >
-                          {teacher.status}
-                        </span>
+                      <td className="py-3.5 px-4 text-xs whitespace-nowrap space-y-1">
+                        <div>
+                          <span
+                            className={`font-medium ${
+                              teacher.status === 'Aktif'
+                                ? 'text-emerald-800'
+                                : teacher.status === 'Cuti'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-500'
+                            }`}
+                          >
+                            {teacher.status}
+                          </span>
+                        </div>
+                        <div>
+                          {loginInfo?.hasAccount ? (
+                            <span className="inline-block text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                              Akun Aktif
+                              {loginInfo.accountRole === 'PENGURUS_UNIT'
+                                ? ' · Pengurus Unit'
+                                : loginInfo.accountRole === 'PENGURUS_YAYASAN'
+                                  ? ' · Pengurus Yayasan'
+                                  : ''}
+                            </span>
+                          ) : teacher.status === 'Nonaktif' ? (
+                            <span className="inline-block text-[11px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
+                              Login Nonaktif
+                            </span>
+                          ) : hasValidEmail ? (
+                            <span className="inline-block text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                              Siap Aktivasi (NIP)
+                            </span>
+                          ) : (
+                            <span className="inline-block text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded">
+                              Butuh Email
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
@@ -285,6 +339,17 @@ export function TeachersView({
                             <Plus className="w-3 h-3" />
                             <span>Tambah Jabatan</span>
                           </button>
+                          {onManageTeacherLogin && (
+                            <button
+                              type="button"
+                              onClick={() => onManageTeacherLogin(teacher, loginInfo)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors"
+                              title="Atur atau reset kata sandi login guru ini"
+                            >
+                              <KeyRound className="w-3 h-3 text-slate-500" />
+                              <span>Atur Sandi</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onEditTeacher(teacher)}

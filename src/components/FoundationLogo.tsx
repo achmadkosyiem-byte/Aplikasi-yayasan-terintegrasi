@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export const DEFAULT_YAYASAN_LOGO = '/src/assets/images/logo_yayasan_islami_1796390802228.jpg';
 
@@ -25,6 +25,10 @@ export function FoundationLogo({
   const [failed, setFailed] = useState(false);
   const resolvedSrc = src || DEFAULT_YAYASAN_LOGO;
   const sizeCls = SIZE_CLASSES[size];
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedSrc]);
 
   if (failed || !resolvedSrc) {
     return (
@@ -60,6 +64,7 @@ export function FoundationLogo({
 
   return (
     <img
+      key={resolvedSrc}
       src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"

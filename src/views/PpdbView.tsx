@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { PdfBlobViewer } from '../components/PdfBlobViewer';
 import { api } from '../lib/api';
 import { formatIDR, formatNumberID } from '../lib/format';
 import { PPDB_COMMITTEE_ROLES } from '../types/foundation';
@@ -82,6 +83,8 @@ interface PpdbViewProps {
   teachers: TeacherRecord[];
   members: UnitMember[];
   isYayasanAdmin: boolean;
+  isTeacherMode?: boolean;
+  currentTeacherId?: string;
   defaultUnitId?: string;
   onSaveConfig: (
     unitId: string,
@@ -163,6 +166,8 @@ export function PpdbView({
   teachers,
   members,
   isYayasanAdmin,
+  isTeacherMode = false,
+  currentTeacherId,
   defaultUnitId,
   onSaveConfig,
   onUpdateStatus,
@@ -226,8 +231,10 @@ export function PpdbView({
   const [previewDoc, setPreviewDoc] = useState<{
     reg: PpdbRegistration;
     doc: PpdbDocumentItem;
+    blob: Blob;
     objectUrl: string;
   } | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
 
   // Sequential verification & parent detail modals
   const [treasurerModalReg, setTreasurerModalReg] = useState<PpdbRegistration | null>(null);
@@ -247,25 +254,29 @@ export function PpdbView({
 
   useEffect(() => {
     return () => {
-      if (previewDoc?.objectUrl) {
-        URL.revokeObjectURL(previewDoc.objectUrl);
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
       }
     };
-  }, [previewDoc]);
+  }, []);
 
   const handleOpenDocument = async (reg: PpdbRegistration, doc: PpdbDocumentItem) => {
     const docKey = `${reg.id}:${doc.id}`;
     setLoadingDocKey(docKey);
     setDocError(null);
     try {
-      const blob = await api.fetchPpdbDocumentBlob(reg.id, doc.id);
-      const objectUrl = URL.createObjectURL(blob);
-      setPreviewDoc((prev) => {
-        if (prev?.objectUrl) {
-          URL.revokeObjectURL(prev.objectUrl);
-        }
-        return { reg, doc, objectUrl };
-      });
+      const fetchedBlob = await api.fetchPpdbDocumentBlob(reg.id, doc.id);
+      const typedBlob =
+        fetchedBlob.type || !doc.mimeType
+          ? fetchedBlob
+          : new Blob([fetchedBlob], { type: doc.mimeType });
+      const objectUrl = URL.createObjectURL(typedBlob);
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
+      previewUrlRef.current = objectUrl;
+      setPreviewDoc({ reg, doc, blob: typedBlob, objectUrl });
     } catch (err) {
       setDocError(err instanceof Error ? err.message : 'Gagal membuka dokumen pendaftar.');
     } finally {
@@ -274,12 +285,11 @@ export function PpdbView({
   };
 
   const handleClosePreview = () => {
-    setPreviewDoc((prev) => {
-      if (prev?.objectUrl) {
-        URL.revokeObjectURL(prev.objectUrl);
-      }
-      return null;
-    });
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setPreviewDoc(null);
   };
 
   useEffect(() => {
@@ -316,22 +326,28 @@ export function PpdbView({
     setSavedNotice(false);
   }, [currentConfig]);
 
-  // Build deduplicated selectable staff list strictly from activeUnit
-  const unitStaffCandidates = useMemo(() => {
+  // Selectable teacher list strictly from teachers registered in activeUnit
+  const unitTeacherCandidates = useMemo(() => {
     if (!activeUnit) return [];
-    const unitTeachers = teachers.filter((t) => t.unitId === activeUnit.id);
-    const teacherIds = new Set(unitTeachers.map((t) => t.id));
-    const unitMembers = members.filter(
-      (m) => m.unitId === activeUnit.id && (!m.teacherId || !teacherIds.has(m.teacherId))
-    );
-
-    return [
-      ...unitTeachers.map((t) => ({
+    return teachers
+      .filter((t) => t.unitId === activeUnit.id && t.status !== 'Nonaktif')
+      .map((t) => ({
         id: t.id,
         fullName: t.fullName,
         badge: 'Guru Unit',
         detail: `${t.nip} · ${t.subject}`,
-      })),
+      }));
+  }, [activeUnit, teachers]);
+
+  // Lookup map including unit members only for resolving already-saved legacy IDs
+  const unitStaffLookup = useMemo(() => {
+    if (!activeUnit) return [];
+    const teacherIds = new Set(unitTeacherCandidates.map((t) => t.id));
+    const unitMembers = members.filter(
+      (m) => m.unitId === activeUnit.id && (!m.teacherId || !teacherIds.has(m.teacherId))
+    );
+    return [
+      ...unitTeacherCandidates,
       ...unitMembers.map((m) => ({
         id: m.id,
         fullName: m.fullName,
@@ -339,7 +355,7 @@ export function PpdbView({
         detail: m.role,
       })),
     ];
-  }, [activeUnit, teachers, members]);
+  }, [activeUnit, unitTeacherCandidates, members]);
 
   const unitLabelMap = useMemo(() => {
     const source = allUnitLabels && allUnitLabels.length > 0 ? allUnitLabels : units;
@@ -385,8 +401,8 @@ export function PpdbView({
   ).length;
 
   const staffById = useMemo(
-    () => new Map(unitStaffCandidates.map((p) => [p.id, p])),
-    [unitStaffCandidates]
+    () => new Map(unitStaffLookup.map((p) => [p.id, p])),
+    [unitStaffLookup]
   );
 
   const committeeIds = useMemo(
@@ -447,6 +463,8 @@ export function PpdbView({
         committeeAssignments,
       });
       setSavedNotice(true);
+    } catch {
+      // Error banner is handled by parent onSaveConfig
     } finally {
       setSavingConfig(false);
     }
@@ -472,6 +490,8 @@ export function PpdbView({
         committeeAssignments,
       });
       setSavedNotice(true);
+    } catch {
+      setIsOpen(!nextOpen);
     } finally {
       setSavingConfig(false);
     }
@@ -652,6 +672,52 @@ export function PpdbView({
       </div>
 
       {/* Pengaturan Aktivasi PPDB & Panitia PPDB Unit */}
+      {isTeacherMode ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-emerald-800" />
+                Status &amp; Susunan Panitia PPDB — {activeUnit.name}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {academicYearLabel} · {periodLabel} · Biaya Pendaftaran:{' '}
+                {formatIDR(Math.max(0, Number(registrationFee) || 0))}
+              </p>
+            </div>
+            <span
+              className={`px-3 py-1 text-xs font-semibold rounded-lg border ${
+                isOpen
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+            >
+              {isOpen ? 'PPDB Aktif' : 'PPDB Nonaktif'}
+            </span>
+          </div>
+          {committeeAssignments.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200">
+              {committeeAssignments.map((item) => {
+                const staff = staffById.get(item.memberId);
+                const isSelf = currentTeacherId && item.memberId === currentTeacherId;
+                return (
+                  <span
+                    key={`${item.role}-${item.memberId}`}
+                    className={`px-2.5 py-1 text-xs rounded-lg border ${
+                      isSelf
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-semibold'
+                        : 'bg-stone-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {item.role}: {staff?.fullName || item.memberId}
+                    {isSelf ? ' (Anda)' : ''}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
       <form
         onSubmit={handleSave}
         className="bg-white border border-slate-200 rounded-xl p-6 space-y-6"
@@ -760,8 +826,8 @@ export function PpdbView({
           />
         </div>
 
-        {/* Susunan Panitia PPDB (a. Penanggung Jawab - g. Anggota) */}
-        <div className="pt-2 border-t border-slate-200 space-y-4">
+        {/* Susunan Panitia PPDB (Role & Guru Terpilih) */}
+        <div className="pt-2 border-t border-slate-200 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
@@ -769,8 +835,7 @@ export function PpdbView({
                 Susunan Panitia PPDB — {activeUnit.name}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tetapkan personel guru atau pengurus unit pada struktur jabatan Panitia PPDB:
-                Penanggung Jawab, Ketua, Wakil, Sekretaris, Bendahara, Verifikator, dan Anggota.
+                Pilih guru terdaftar pada unit ini untuk masing-masing jabatan Panitia PPDB.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums">
@@ -781,112 +846,106 @@ export function PpdbView({
                 Verifikator: {verifierIds.length}
               </span>
               <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200">
-                Total Personel: {mergedTotalCommitteeCount}
+                Total Guru Terpilih: {mergedTotalCommitteeCount}
               </span>
             </div>
           </div>
 
-          {unitStaffCandidates.length === 0 ? (
+          {unitTeacherCandidates.length === 0 ? (
             <p className="text-xs text-slate-500 p-4 bg-stone-50 border border-stone-200 rounded-lg">
-              Belum ada data guru atau pengurus pada unit ini. Tambahkan guru di menu Data Guru
-              terlebih dahulu untuk memilih Panitia PPDB.
+              Belum ada guru aktif yang terdaftar pada {activeUnit.name}. Tambahkan guru di menu
+              Data Guru terlebih dahulu untuk memilih Panitia PPDB.
             </p>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {PPDB_COMMITTEE_ROLES.map((role) => {
-                const meta = COMMITTEE_ROLE_META[role];
-                const assignedForRole = committeeAssignments.filter((a) => a.role === role);
-                const assignedMemberIds = new Set(assignedForRole.map((a) => a.memberId));
-                const availableOptions = unitStaffCandidates.filter(
-                  (person) => !assignedMemberIds.has(person.id)
-                );
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#fbf9f4] border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-2.5 px-3.5 w-48">Jabatan / Role</th>
+                    <th className="py-2.5 px-3.5">Guru Terpilih</th>
+                    <th className="py-2.5 px-3.5 w-72">Pilih Guru Unit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs bg-white">
+                  {PPDB_COMMITTEE_ROLES.map((role) => {
+                    const meta = COMMITTEE_ROLE_META[role];
+                    const assignedForRole = committeeAssignments.filter((a) => a.role === role);
+                    const assignedMemberIds = new Set(assignedForRole.map((a) => a.memberId));
+                    const availableTeachers = unitTeacherCandidates.filter(
+                      (person) => !assignedMemberIds.has(person.id)
+                    );
 
-                return (
-                  <div
-                    key={role}
-                    className={`p-3.5 rounded-xl border space-y-2.5 ${
-                      assignedForRole.length > 0
-                        ? 'bg-stone-50/70 border-slate-300'
-                        : 'bg-white border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
+                    return (
+                      <tr key={role} className="hover:bg-stone-50/60">
+                        <td className="py-2.5 px-3.5 align-middle whitespace-nowrap">
                           <span
                             className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border ${meta.accent}`}
                           >
                             {meta.prefix} {role}
                           </span>
-                          <span className="text-[11px] text-slate-500 tabular-nums">
-                            {assignedForRole.length} orang
-                          </span>
-                        </div>
-                        {meta.hint && (
-                          <p className="text-[11px] text-slate-500 mt-1">{meta.hint}</p>
-                        )}
-                      </div>
-                    </div>
-
-                    {assignedForRole.length > 0 && (
-                      <div className="space-y-1.5">
-                        {assignedForRole.map((item) => {
-                          const staff = staffById.get(item.memberId);
-                          return (
-                            <div
-                              key={`${role}-${item.memberId}`}
-                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
-                            >
-                              <div className="min-w-0">
-                                <p className="font-semibold text-slate-900 truncate">
-                                  {staff ? staff.fullName : item.memberId}
-                                </p>
-                                {staff && (
-                                  <p className="text-[11px] text-slate-500 truncate">
-                                    {staff.badge} · {staff.detail}
-                                  </p>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => removeRoleAssignment(role, item.memberId)}
-                                className="p-1 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors shrink-0"
-                                aria-label={`Hapus ${staff?.fullName || item.memberId} dari jabatan ${role}`}
-                                title="Keluarkan dari jabatan ini"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
+                        </td>
+                        <td className="py-2.5 px-3.5 align-middle">
+                          {assignedForRole.length === 0 ? (
+                            <span className="text-[11px] text-slate-400 italic">
+                              Belum dipilih
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {assignedForRole.map((item) => {
+                                const staff = staffById.get(item.memberId);
+                                return (
+                                  <span
+                                    key={`${role}-${item.memberId}`}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-stone-50 border border-slate-200 rounded-lg text-xs text-slate-900"
+                                    title={staff?.detail || ''}
+                                  >
+                                    <span className="font-medium">
+                                      {staff ? staff.fullName : item.memberId}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeRoleAssignment(role, item.memberId)}
+                                      className="p-0.5 text-slate-400 hover:text-rose-700 rounded transition-colors"
+                                      aria-label={`Hapus ${staff?.fullName || item.memberId} dari jabatan ${role}`}
+                                      title="Keluarkan dari jabatan ini"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </span>
+                                );
+                              })}
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <select
-                      aria-label={`Tambah personel untuk jabatan ${role}`}
-                      value=""
-                      disabled={availableOptions.length === 0}
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          addRoleAssignment(role, e.target.value);
-                        }
-                      }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800 disabled:bg-slate-50 disabled:text-slate-400"
-                    >
-                      <option value="">
-                        {availableOptions.length === 0
-                          ? 'Semua personel unit sudah ditempatkan di jabatan ini'
-                          : `+ Pilih guru / pengurus sebagai ${role}...`}
-                      </option>
-                      {availableOptions.map((person) => (
-                        <option key={person.id} value={person.id}>
-                          {person.fullName} — {person.badge} ({person.detail})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                );
-              })}
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3.5 align-middle">
+                          <select
+                            aria-label={`Pilih guru untuk jabatan ${role}`}
+                            value=""
+                            disabled={availableTeachers.length === 0}
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                addRoleAssignment(role, e.target.value);
+                              }
+                            }}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800 disabled:bg-slate-50 disabled:text-slate-400"
+                          >
+                            <option value="">
+                              {availableTeachers.length === 0
+                                ? 'Semua guru unit sudah dipilih'
+                                : `+ Pilih guru (${availableTeachers.length})...`}
+                            </option>
+                            {availableTeachers.map((person) => (
+                              <option key={person.id} value={person.id}>
+                                {person.fullName} ({person.detail})
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
@@ -911,6 +970,7 @@ export function PpdbView({
           </button>
         </div>
       </form>
+      )}
 
       {/* Daftar Pendaftar PPDB Masuk */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1145,6 +1205,15 @@ export function PpdbView({
                       )}
                     </td>
                     <td className="py-3.5 px-4 align-top min-w-[235px] space-y-2">
+                      {(() => {
+                        const canActAsTreasurer =
+                          !isTeacherMode ||
+                          Boolean(currentTeacherId && treasurerIds.includes(currentTeacherId));
+                        const canActAsVerifier =
+                          !isTeacherMode ||
+                          Boolean(currentTeacherId && verifierIds.includes(currentTeacherId));
+                        return (
+                          <>
                       {/* 1. Verifikasi Bendahara PPDB Unit */}
                       <div className="space-y-1.5">
                         {treasurerDone ? (
@@ -1153,7 +1222,7 @@ export function PpdbView({
                               <span className="font-semibold text-emerald-900">
                                 1. Bendahara PPDB ✓
                               </span>
-                              {!isRejected && !teamDone && (
+                              {!isRejected && !teamDone && canActAsTreasurer && (
                                 <button
                                   type="button"
                                   onClick={() => openTreasurerModal(reg)}
@@ -1174,8 +1243,13 @@ export function PpdbView({
                         ) : (
                           <button
                             type="button"
-                            disabled={isBusy || isRejected}
+                            disabled={isBusy || isRejected || !canActAsTreasurer}
                             onClick={() => openTreasurerModal(reg)}
+                            title={
+                              !canActAsTreasurer
+                                ? 'Khusus Guru yang ditunjuk sebagai Bendahara PPDB Unit'
+                                : 'Verifikasi pembayaran oleh Bendahara PPDB Unit'
+                            }
                             className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-amber-950 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 disabled:opacity-40 transition-colors"
                           >
                             <Banknote className="w-3.5 h-3.5" />
@@ -1222,17 +1296,25 @@ export function PpdbView({
                         ) : (
                           <button
                             type="button"
-                            disabled={isBusy || isRejected || !treasurerDone || !receiptPrinted}
+                            disabled={
+                              isBusy ||
+                              isRejected ||
+                              !treasurerDone ||
+                              !receiptPrinted ||
+                              !canActAsVerifier
+                            }
                             onClick={() => openTeamVerificationModal(reg)}
                             title={
-                              !treasurerDone
-                                ? 'Selesaikan verifikasi Bendahara PPDB terlebih dahulu'
-                                : !receiptPrinted
-                                  ? 'Cetak kwitansi pembayaran terlebih dahulu sebelum verifikasi tim'
-                                  : 'Verifikasi kelayakan berkas oleh Tim Verifikasi PPDB Unit'
+                              !canActAsVerifier
+                                ? 'Khusus Guru yang ditunjuk sebagai Tim Verifikator PPDB Unit'
+                                : !treasurerDone
+                                  ? 'Selesaikan verifikasi Bendahara PPDB terlebih dahulu'
+                                  : !receiptPrinted
+                                    ? 'Cetak kwitansi pembayaran terlebih dahulu sebelum verifikasi tim'
+                                    : 'Verifikasi kelayakan berkas oleh Tim Verifikasi PPDB Unit'
                             }
                             className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors ${
-                              treasurerDone && receiptPrinted && !isRejected
+                              treasurerDone && receiptPrinted && !isRejected && canActAsVerifier
                                 ? 'text-white bg-emerald-800 border-emerald-800 hover:bg-emerald-900'
                                 : 'text-slate-400 bg-slate-50 border-slate-200 cursor-not-allowed'
                             }`}
@@ -1243,37 +1325,51 @@ export function PpdbView({
                         )}
                       </div>
 
-                      <select
-                        value={reg.status}
-                        disabled={isBusy}
-                        onChange={async (e) => {
-                          setBusyRegId(reg.id);
-                          try {
-                            await onUpdateStatus(
-                              reg.id,
-                              e.target.value as PpdbRegistrationStatus
+                      {!isTeacherMode && (
+                        <select
+                          value={reg.status}
+                          disabled={isBusy}
+                          onChange={async (e) => {
+                            setBusyRegId(reg.id);
+                            try {
+                              await onUpdateStatus(
+                                reg.id,
+                                e.target.value as PpdbRegistrationStatus
+                              );
+                            } finally {
+                              setBusyRegId(null);
+                            }
+                          }}
+                          className="w-full px-2.5 py-1 text-[11px] bg-white border border-slate-300 rounded-lg text-slate-800"
+                        >
+                          {STATUS_OPTIONS.map((st) => {
+                            const optionDisabled =
+                              (st === 'Terverifikasi Bendahara' && !treasurerDone) ||
+                              (st === 'Kwitansi Dicetak' && (!treasurerDone || !receiptPrinted)) ||
+                              ((st === 'Terverifikasi' || st === 'Diterima') &&
+                                (!treasurerDone || !receiptPrinted || !teamDone));
+                            return (
+                              <option key={st} value={st} disabled={optionDisabled}>
+                                Status: {st}
+                              </option>
                             );
-                          } finally {
-                            setBusyRegId(null);
-                          }
-                        }}
-                        className="w-full px-2.5 py-1 text-[11px] bg-white border border-slate-300 rounded-lg text-slate-800"
-                      >
-                        {STATUS_OPTIONS.map((st) => {
-                          const optionDisabled =
-                            (st === 'Terverifikasi Bendahara' && !treasurerDone) ||
-                            (st === 'Kwitansi Dicetak' && (!treasurerDone || !receiptPrinted)) ||
-                            ((st === 'Terverifikasi' || st === 'Diterima') &&
-                              (!treasurerDone || !receiptPrinted || !teamDone));
-                          return (
-                            <option key={st} value={st} disabled={optionDisabled}>
-                              Status: {st}
-                            </option>
-                          );
-                        })}
-                      </select>
+                          })}
+                        </select>
+                      )}
+                          </>
+                        );
+                      })()}
                     </td>
                     <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
+                      {isTeacherMode ? (
+                        <span className="text-[11px] text-slate-500">
+                          {isEnrolledInActiveUnit
+                            ? 'Masuk Data Siswa'
+                            : teamDone
+                              ? 'Siap diterima Pengurus Unit'
+                              : reg.status}
+                        </span>
+                      ) : (
                       <div className="inline-flex flex-col items-end gap-1.5">
                         <div className="inline-flex items-center gap-1.5">
                           {isEnrolledInActiveUnit ? (
@@ -1333,6 +1429,7 @@ export function PpdbView({
                           </button>
                         )}
                       </div>
+                      )}
                     </td>
                   </tr>
                 );
@@ -1353,7 +1450,7 @@ export function PpdbView({
       {/* In-App Document Preview Modal */}
       {previewDoc && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label={`Pratinjau ${previewDoc.doc.docType}`}
@@ -1401,10 +1498,10 @@ export function PpdbView({
                   className="max-h-[70vh] w-auto object-contain rounded-lg border border-slate-200 bg-white shadow-xs"
                 />
               ) : previewDoc.doc.mimeType === 'application/pdf' ? (
-                <iframe
-                  src={previewDoc.objectUrl}
-                  title={previewDoc.doc.fileName}
-                  className="w-full h-[70vh] rounded-lg border border-slate-200 bg-white"
+                <PdfBlobViewer
+                  blob={previewDoc.blob}
+                  objectUrl={previewDoc.objectUrl}
+                  fileName={previewDoc.doc.fileName}
                 />
               ) : (
                 <div className="text-center p-8 text-xs text-slate-600 space-y-3">
@@ -1534,10 +1631,10 @@ export function PpdbView({
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900"
                 >
                   <option value="">Otomatis (Akun Pengurus Login Saat Ini)</option>
-                  {unitStaffCandidates.map((p) => (
+                  {unitTeacherCandidates.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.fullName}
-                      {treasurerIds.includes(p.id) ? ' — (Bendahara PPDB Unit)' : ` — (${p.badge})`}
+                      {treasurerIds.includes(p.id) ? ' — (Bendahara PPDB Unit)' : ` — (${p.detail})`}
                     </option>
                   ))}
                 </select>
@@ -1638,12 +1735,12 @@ export function PpdbView({
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900"
                 >
                   <option value="">Otomatis (Akun Pengurus Login Saat Ini)</option>
-                  {unitStaffCandidates.map((p) => (
+                  {unitTeacherCandidates.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.fullName}
                       {verifierIds.includes(p.id)
-                        ? ' — (Tim Verifikasi PPDB Unit)'
-                        : ` — (${p.badge})`}
+                        ? ' — (Verifikator PPDB Unit)'
+                        : ` — (${p.detail})`}
                     </option>
                   ))}
                 </select>

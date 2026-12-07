@@ -16,7 +16,25 @@
       "Menguatkan ukhuwah, kaderisasi dakwah, dan kepedulian sosial melalui organisasi santri, ikatan alumni, dan relawan."
     ],
     "heroImage": "/src/assets/images/hero_yayasan_islami_1796390805196.jpg",
-    "logoUrl": "/src/assets/images/logo_yayasan_islami_1796390802228.jpg"
+    "logoUrl": "/src/assets/images/logo_yayasan_islami_1796390802228.jpg",
+    "websiteConfig": {
+      "showHeroSection": true,
+      "showHeroPpdbButton": true,
+      "showStatsStrip": true,
+      "showBudgetStat": true,
+      "showAboutSection": true,
+      "showOrgStructure": true,
+      "showUnitsSection": true,
+      "showProgramsSection": true,
+      "showProgramProgress": true,
+      "showPpdbSection": true,
+      "showPpdbCommittee": true,
+      "showContactSection": true,
+      "showCentralBoard": true,
+      "showContactForm": true,
+      "showLoginButton": true,
+      "hiddenUnitIds": []
+    }
   },
   "units": [
     {
@@ -40,7 +58,8 @@
         "Kamis",
         "Jumat",
         "Sabtu"
-      ]
+      ],
+      "headTeacherId": "tchr-mi-0"
     },
     {
       "id": "unit-formal-mts",
@@ -63,7 +82,8 @@
         "Kamis",
         "Jumat",
         "Sabtu"
-      ]
+      ],
+      "headTeacherId": "tchr-mts-0"
     },
     {
       "id": "unit-formal-ma",
@@ -86,7 +106,8 @@
         "Kamis",
         "Jumat",
         "Sabtu"
-      ]
+      ],
+      "headTeacherId": "tchr-ma-0"
     },
     {
       "id": "unit-nonformal-tpq",
@@ -101,7 +122,8 @@
       "annualBudget": 320000000,
       "beneficiariesCount": 290,
       "description": "Pendidikan non formal keagamaan tingkat dasar meliputi Taman Pendidikan Al-Qur'an (TPQ) metode Yanbu'a/Iqra dan Madrasah Diniyah Takmiliyah Awaliyah (Madin Ula) materi Fiqih, Aqidah Akhlak, Tajwid, dan Bahasa Arab dasar.",
-      "imageUrl": "/src/assets/images/unit_sosial_kemanusiaan_1796386942890.jpg"
+      "imageUrl": "/src/assets/images/unit_sosial_kemanusiaan_1796386942890.jpg",
+      "headTeacherId": "tchr-tpq-0"
     },
     {
       "id": "unit-nonformal-wustha",
@@ -116,7 +138,8 @@
       "annualBudget": 440000000,
       "beneficiariesCount": 185,
       "description": "Pendidikan non formal lanjutan Madrasah Diniyah Takmiliyah Wustha (Madin Wustha) dengan kajian kitab kuning dasar (Jurumiyah, Safinatun Najah, Ta'lim Muta'allim) serta kelas setoran Tahfidz 30 Juz.",
-      "imageUrl": "/src/assets/images/hero_yayasan_islami_1796390805196.jpg"
+      "imageUrl": "/src/assets/images/hero_yayasan_islami_1796390805196.jpg",
+      "headTeacherId": "tchr-wst-0"
     },
     {
       "id": "unit-nonformal-pkbm",
@@ -131,7 +154,8 @@
       "annualBudget": 280000000,
       "beneficiariesCount": 140,
       "description": "Unit pendidikan non formal kesetaraan Paket B & C bagi santri salaf serta kursus keterampilan desain grafis, komputer perkantoran, dan kewirausahaan syariah.",
-      "imageUrl": "/src/assets/images/unit_ekonomi_umkm_1796386943594.jpg"
+      "imageUrl": "/src/assets/images/unit_ekonomi_umkm_1796386943594.jpg",
+      "headTeacherId": "tchr-pkb-0"
     },
     {
       "id": "unit-extrakurikuler",
@@ -146,7 +170,8 @@
       "annualBudget": 295000000,
       "beneficiariesCount": 460,
       "description": "Pembinaan minat dan bakat santri lintas jenjang meliputi Pramuka Gugus Depan Santri, Hadroh & Sholawat Al-Banjari, Seni Kaligrafi Islam, Panahan Sunnah, Pencak Silat, dan Klub Robotik.",
-      "imageUrl": "/src/assets/images/unit_kesehatan_klinik_1796386943568.jpg"
+      "imageUrl": "/src/assets/images/unit_kesehatan_klinik_1796386943568.jpg",
+      "headTeacherId": "tchr-eks-0"
     },
     {
       "id": "unit-organisasi",
@@ -161,7 +186,8 @@
       "annualBudget": 270000000,
       "beneficiariesCount": 380,
       "description": "Wadah organisasi kaderisasi santri dan pelajar (OSIS, Organisasi Pelajar, Ikatan Alumni Pesantren/Madrasah, serta Unit Lazis & Relawan Sosial) untuk pengabdian umat.",
-      "imageUrl": "/src/assets/images/unit_sosial_kemanusiaan_1796386942890.jpg"
+      "imageUrl": "/src/assets/images/unit_sosial_kemanusiaan_1796386942890.jpg",
+      "headTeacherId": "tchr-org-0"
     }
   ],
   "programs": [
@@ -449,7 +475,8 @@
       "termPeriod": "2023–2028",
       "email": "kepala.mi@cendekianusantara.or.id",
       "phone": "0815-7742-9012",
-      "joinedYear": 2015
+      "joinedYear": 2015,
+      "teacherId": "tchr-mi-0"
     },
     {
       "id": "mem-mi-2",
@@ -489,7 +516,8 @@
       "termPeriod": "2024–2029",
       "email": "kepala.mts@cendekianusantara.or.id",
       "phone": "0819-4410-6523",
-      "joinedYear": 2016
+      "joinedYear": 2016,
+      "teacherId": "tchr-mts-0"
     },
     {
       "id": "mem-mts-2",
@@ -529,7 +557,8 @@
       "termPeriod": "2024–2029",
       "email": "kepala.ma@cendekianusantara.or.id",
       "phone": "0811-7742-1190",
-      "joinedYear": 2018
+      "joinedYear": 2018,
+      "teacherId": "tchr-ma-0"
     },
     {
       "id": "mem-ma-2",
@@ -555,7 +584,8 @@
       "termPeriod": "2024–2029",
       "email": "tpq.ula@cendekianusantara.or.id",
       "phone": "0812-3391-5520",
-      "joinedYear": 2014
+      "joinedYear": 2014,
+      "teacherId": "tchr-tpq-0"
     },
     {
       "id": "mem-tpq-2",
@@ -595,7 +625,8 @@
       "termPeriod": "2024–2029",
       "email": "mudir.wustha@cendekianusantara.or.id",
       "phone": "0812-9012-4431",
-      "joinedYear": 2017
+      "joinedYear": 2017,
+      "teacherId": "tchr-wst-0"
     },
     {
       "id": "mem-wst-2",
@@ -622,7 +653,8 @@
       "termPeriod": "2024–2029",
       "email": "pkbm@cendekianusantara.or.id",
       "phone": "0856-8821-4091",
-      "joinedYear": 2019
+      "joinedYear": 2019,
+      "teacherId": "tchr-pkb-0"
     },
     {
       "id": "mem-pkb-2",
@@ -649,7 +681,8 @@
       "termPeriod": "2023–2028",
       "email": "m.ridwan@cendekianusantara.or.id",
       "phone": "0813-9021-8834",
-      "joinedYear": 2018
+      "joinedYear": 2018,
+      "teacherId": "tchr-eks-0"
     },
     {
       "id": "mem-eks-2",
@@ -690,7 +723,8 @@
       "termPeriod": "2024–2029",
       "email": "nadia.kartika@cendekianusantara.or.id",
       "phone": "0817-6620-3190",
-      "joinedYear": 2019
+      "joinedYear": 2019,
+      "teacherId": "tchr-org-0"
     },
     {
       "id": "mem-org-2",
@@ -843,6 +877,102 @@
     }
   ],
   "teachers": [
+    {
+      "id": "tchr-org-0",
+      "nip": "GR-ORG-000",
+      "fullName": "Nadia Kartika, S.Sos.",
+      "unitId": "unit-organisasi",
+      "subject": "Pembinaan Organisasi Santri & Sosial",
+      "education": "S1 Sosiologi",
+      "email": "nadia.kartika@cendekianusantara.or.id",
+      "phone": "0817-6620-3190",
+      "status": "Aktif",
+      "joinedYear": 2019
+    },
+    {
+      "id": "tchr-eks-0",
+      "nip": "GR-EKS-000",
+      "fullName": "Ustadz Muhammad Ridwan, S.Or.",
+      "unitId": "unit-extrakurikuler",
+      "subject": "Pendidikan Jasmani, Panahan & Kepanduan",
+      "education": "S1 Ilmu Keolahragaan",
+      "email": "m.ridwan@cendekianusantara.or.id",
+      "phone": "0813-9021-8834",
+      "status": "Aktif",
+      "joinedYear": 2018
+    },
+    {
+      "id": "tchr-pkb-0",
+      "nip": "GR-PKB-000",
+      "fullName": "Dewi Lestari, S.Pd., M.M.",
+      "unitId": "unit-nonformal-pkbm",
+      "subject": "Pendidikan Kesetaraan & Kewirausahaan",
+      "education": "S2 Manajemen Pendidikan",
+      "email": "pkbm@cendekianusantara.or.id",
+      "phone": "0856-8821-4091",
+      "status": "Aktif",
+      "joinedYear": 2019
+    },
+    {
+      "id": "tchr-wst-0",
+      "nip": "GR-WST-000",
+      "fullName": "Kyai Hendra Wijaya, Lc., M.A.",
+      "unitId": "unit-nonformal-wustha",
+      "subject": "Kajian Kitab Kuning & Tafsir",
+      "education": "S2 Studi Al-Qur'an Al-Azhar",
+      "email": "mudir.wustha@cendekianusantara.or.id",
+      "phone": "0812-9012-4431",
+      "status": "Aktif",
+      "joinedYear": 2017
+    },
+    {
+      "id": "tchr-tpq-0",
+      "nip": "GR-TPQ-000",
+      "fullName": "Ustadz Muhammad Yusuf, S.Pd.I.",
+      "unitId": "unit-nonformal-tpq",
+      "subject": "Tahsin Al-Qur'an & Manajemen Diniyah",
+      "education": "S1 Pendidikan Agama Islam",
+      "email": "tpq.ula@cendekianusantara.or.id",
+      "phone": "0812-3391-5520",
+      "status": "Aktif",
+      "joinedYear": 2014
+    },
+    {
+      "id": "tchr-ma-0",
+      "nip": "GR-MA-000",
+      "fullName": "Dr. H. Ridwan Kamiluddin, M.Ag.",
+      "unitId": "unit-formal-ma",
+      "subject": "Ushul Fiqih & Kepemimpinan Pesantren",
+      "education": "S3 Studi Islam",
+      "email": "kepala.ma@cendekianusantara.or.id",
+      "phone": "0811-7742-1190",
+      "status": "Aktif",
+      "joinedYear": 2018
+    },
+    {
+      "id": "tchr-mts-0",
+      "nip": "GR-MTS-000",
+      "fullName": "Ustadz Budi Santoso, S.Pd., M.M.",
+      "unitId": "unit-formal-mts",
+      "subject": "Manajemen Pendidikan & PPKn",
+      "education": "S2 Manajemen Pendidikan",
+      "email": "kepala.mts@cendekianusantara.or.id",
+      "phone": "0819-4410-6523",
+      "status": "Aktif",
+      "joinedYear": 2016
+    },
+    {
+      "id": "tchr-mi-0",
+      "nip": "GR-MI-000",
+      "fullName": "Ustadzah Dra. Siti Aminah, M.Pd.I.",
+      "unitId": "unit-formal-mi",
+      "subject": "Kepemimpinan Madrasah & Al-Qur'an Hadits",
+      "education": "S2 Manajemen Pendidikan Islam",
+      "email": "kepala.mi@cendekianusantara.or.id",
+      "phone": "0815-7742-9012",
+      "status": "Aktif",
+      "joinedYear": 2015
+    },
     {
       "id": "tchr-mi-1",
       "nip": "GR-MI-001",

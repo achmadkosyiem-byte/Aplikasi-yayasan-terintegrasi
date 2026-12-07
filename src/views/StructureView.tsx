@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Building2, Network, Plus } from 'lucide-react';
 import { UnitStructureChart, YayasanStructureChart } from '../components/OrgStructureChart';
 import type {
@@ -34,6 +34,18 @@ export function StructureView({
   const [selectedScope, setSelectedScope] = useState<string>(
     isYayasanAdmin ? 'YAYASAN' : defaultUnitId || units[0]?.id || ''
   );
+
+  useEffect(() => {
+    if (selectedScope === 'YAYASAN') {
+      if (!isYayasanAdmin) {
+        setSelectedScope(defaultUnitId || units[0]?.id || '');
+      }
+      return;
+    }
+    if (!units.some((u) => u.id === selectedScope)) {
+      setSelectedScope(isYayasanAdmin ? 'YAYASAN' : defaultUnitId || units[0]?.id || '');
+    }
+  }, [isYayasanAdmin, units, defaultUnitId, selectedScope]);
 
   const memberMap = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
   const selectedUnit = useMemo(

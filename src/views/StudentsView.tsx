@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Download, Edit3, GraduationCap, Plus, Search, Trash2, Users } from 'lucide-react';
 import { formatNumberID } from '../lib/format';
 import type {
@@ -12,6 +12,7 @@ interface StudentsViewProps {
   units: FoundationUnit[];
   allUnitLabels?: FoundationUnit[];
   students: StudentRecord[];
+  readOnly?: boolean;
   onAddStudent: () => void;
   onEditStudent: (student: StudentRecord) => void;
   onDeleteStudent: (id: string) => void;
@@ -30,6 +31,7 @@ export function StudentsView({
   units,
   allUnitLabels,
   students,
+  readOnly = false,
   onAddStudent,
   onEditStudent,
   onDeleteStudent,
@@ -39,6 +41,12 @@ export function StudentsView({
   const [scholarshipFilter, setScholarshipFilter] = useState<'ALL' | ScholarshipStatus>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | StudentStatus>('ALL');
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (unitFilter !== 'ALL' && !units.some((u) => u.id === unitFilter)) {
+      setUnitFilter('ALL');
+    }
+  }, [units, unitFilter]);
 
   const accessibleUnitSet = useMemo(() => new Set(units.map((u) => u.id)), [units]);
   const unitMap = useMemo(() => {
@@ -139,14 +147,16 @@ export function StudentsView({
             <Download className="w-3.5 h-3.5" />
             <span>Unduh CSV</span>
           </button>
-          <button
-            type="button"
-            onClick={onAddStudent}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Siswa</span>
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={onAddStudent}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Siswa</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -265,13 +275,15 @@ export function StudentsView({
             <p className="text-xs text-slate-500 mt-1 mb-4">
               Ubah filter pencarian atau tambahkan data siswa baru ke dalam buku induk.
             </p>
-            <button
-              type="button"
-              onClick={onAddStudent}
-              className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-            >
-              Tambah Siswa Baru
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={onAddStudent}
+                className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+              >
+                Tambah Siswa Baru
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -284,7 +296,7 @@ export function StudentsView({
                   <th className="py-3 px-4">Kategori Biaya</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Angkatan</th>
-                  <th className="py-3 px-4 text-right">Aksi</th>
+                  {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
@@ -355,24 +367,26 @@ export function StudentsView({
                       <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-600 tabular-nums">
                         {stu.enrollmentYear}
                       </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onEditStudent(stu)}
-                          className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
-                          aria-label={`Ubah data ${stu.fullName}`}
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteStudent(stu.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
-                          aria-label={`Hapus data ${stu.fullName}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
+                      {!readOnly && (
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onEditStudent(stu)}
+                            className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
+                            aria-label={`Ubah data ${stu.fullName}`}
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteStudent(stu.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
+                            aria-label={`Hapus data ${stu.fullName}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

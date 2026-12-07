@@ -20,6 +20,7 @@ import type {
   SubjectGroup,
   SubjectRecord,
   SyllabusStatus,
+  TeacherLoginSummary,
   TeacherRecord,
   TeacherStatus,
   TransactionType,
@@ -28,6 +29,7 @@ import type {
   UnitProgram,
   UnitStatus,
   UnitTransaction,
+  UserRole,
 } from '../types/foundation';
 
 const UNIT_CATEGORIES: UnitCategory[] = [
@@ -142,24 +144,42 @@ const labelCls = 'block text-xs font-medium text-slate-700 mb-1.5';
 
 export function UnitModal({
   initialUnit,
+  teachers = [],
+  allUnits = [],
   canEditLeadership = true,
   onClose,
   onSubmit,
   saving,
 }: {
   initialUnit?: FoundationUnit | null;
+  teachers?: TeacherRecord[];
+  allUnits?: FoundationUnit[];
   canEditLeadership?: boolean;
   onClose: () => void;
   onSubmit: (data: Omit<FoundationUnit, 'id'>) => Promise<void>;
   saving: boolean;
 }) {
+  const activeTeachers = teachers.filter((t) => t.status !== 'Nonaktif');
+  const initialMatchedTeacher =
+    (initialUnit?.headTeacherId
+      ? teachers.find((t) => t.id === initialUnit.headTeacherId)
+      : undefined) ||
+    (initialUnit?.headName
+      ? teachers.find(
+          (t) => t.fullName.trim().toLowerCase() === initialUnit.headName.trim().toLowerCase()
+        )
+      : undefined);
+
   const [name, setName] = useState(initialUnit?.name ?? '');
   const [code, setCode] = useState(initialUnit?.code ?? 'YCN-FRM-04');
   const [category, setCategory] = useState<UnitCategory>(initialUnit?.category ?? 'Formal');
   const [unitType, setUnitType] = useState(
     initialUnit?.unitType ?? 'SD / MI (Madrasah Ibtidaiyah)'
   );
-  const [headName, setHeadName] = useState(initialUnit?.headName ?? '');
+  const [headTeacherId, setHeadTeacherId] = useState(initialMatchedTeacher?.id ?? '');
+  const [headName, setHeadName] = useState(
+    initialMatchedTeacher?.fullName ?? initialUnit?.headName ?? ''
+  );
   const [location, setLocation] = useState(initialUnit?.location ?? '');
   const [establishedYear, setEstablishedYear] = useState(
     String(initialUnit?.establishedYear ?? new Date().getFullYear())
@@ -173,6 +193,14 @@ export function UnitModal({
   const [imageUrl, setImageUrl] = useState(initialUnit?.imageUrl ?? '');
   const [error, setError] = useState('');
 
+  const unitLabelMap = new Map(allUnits.map((u) => [u.id, u.name]));
+  const sameUnitTeachers = initialUnit
+    ? activeTeachers.filter((t) => t.unitId === initialUnit.id)
+    : [];
+  const otherUnitTeachers = initialUnit
+    ? activeTeachers.filter((t) => t.unitId !== initialUnit.id)
+    : activeTeachers;
+
   const handleCategoryChange = (nextCategory: UnitCategory) => {
     setCategory(nextCategory);
     if (!initialUnit) {
@@ -180,9 +208,25 @@ export function UnitModal({
     }
   };
 
+  const handleHeadTeacherChange = (nextTeacherId: string) => {
+    setHeadTeacherId(nextTeacherId);
+    const selected = teachers.find((t) => t.id === nextTeacherId);
+    if (selected) {
+      setHeadName(selected.fullName);
+    } else {
+      setHeadName('');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !code.trim() || !headName.trim()) {
+    const selectedTeacher = teachers.find((t) => t.id === headTeacherId);
+    if (canEditLeadership && !selectedTeacher) {
+      setError('Pejabat Kepala Unit wajib dipilih dari daftar Data Guru Yayasan.');
+      return;
+    }
+    const resolvedHeadName = selectedTeacher?.fullName || headName.trim();
+    if (!name.trim() || !code.trim() || !resolvedHeadName) {
       setError('Nama unit, kode unit, dan kepala unit wajib diisi.');
       return;
     }
@@ -192,7 +236,8 @@ export function UnitModal({
       name: name.trim(),
       category,
       unitType: unitType.trim() || undefined,
-      headName: headName.trim(),
+      headTeacherId: selectedTeacher?.id || initialUnit?.headTeacherId,
+      headName: resolvedHeadName,
       location: location.trim() || 'Kantor Pusat Yayasan',
       establishedYear: Number(establishedYear) || new Date().getFullYear(),
       status,
@@ -293,17 +338,53 @@ export function UnitModal({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className={labelCls}>
-              Kepala Unit {!canEditLeadership && '(Ditetapkan Yayasan)'}
+              Kepala Unit {!canEditLeadership ? '(Ditetapkan Yayasan)' : '(Pilih dari Data Guru Yayasan)'}
             </label>
-            <input
-              type="text"
-              value={headName}
-              onChange={(e) => setHeadName(e.target.value)}
-              placeholder="Nama lengkap & gelar"
-              disabled={!canEditLeadership}
-              className={`${inputCls} ${!canEditLeadership ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''}`}
-              required={canEditLeadership}
-            />
+            {canEditLeadership ? (
+              activeTeachers.length === 0 ? (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+                  Belum ada data guru aktif di yayasan. Tambahkan guru terlebih dahulu pada menu Data Guru.
+                </div>
+              ) : (
+                <select
+                  value={headTeacherId}
+                  onChange={(e) => handleHeadTeacherChange(e.target.value)}
+                  className={inputCls}
+                  required
+                >
+                  <option value="">— Pilih Kepala Unit dari Data Guru Yayasan —</option>
+                  {sameUnitTeachers.length > 0 && (
+                    <optgroup label="Guru di Unit Ini">
+                      {sameUnitTeachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName} ({t.nip}) — {t.subject}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {otherUnitTeachers.length > 0 && (
+                    <optgroup
+                      label={
+                        initialUnit ? 'Guru Yayasan dari Unit Lain' : 'Seluruh Guru Aktif Yayasan'
+                      }
+                    >
+                      {otherUnitTeachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName} ({t.nip}) — {unitLabelMap.get(t.unitId) || t.subject}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              )
+            ) : (
+              <input
+                type="text"
+                value={headName}
+                disabled
+                className={`${inputCls} bg-slate-100 text-slate-500 cursor-not-allowed`}
+              />
+            )}
           </div>
           <div>
             <label className={labelCls}>Lokasi Operasional</label>
@@ -388,7 +469,7 @@ export function UnitModal({
           </button>
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || (canEditLeadership && !headTeacherId)}
             className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors whitespace-nowrap"
           >
             {saving ? 'Menyimpan...' : initialUnit ? 'Simpan Perubahan' : 'Simpan Unit'}
@@ -830,6 +911,10 @@ export function MemberModal({
   );
   const [formError, setFormError] = useState('');
 
+  const isKepalaUnit = unitId !== 'YAYASAN' && structureLevel === 'Kepala Unit';
+  const mustPickTeacherFromList =
+    isKepalaUnit || (!canManageLeadership && unitId !== 'YAYASAN');
+
   const availableLevels =
     unitId === 'YAYASAN'
       ? YAYASAN_STRUCTURE_LEVELS
@@ -837,8 +922,13 @@ export function MemberModal({
         ? UNIT_LEADERSHIP_LEVELS
         : UNIT_TEACHER_STRUCTURE_LEVELS;
 
-  const currentUnitTeachers = teachers.filter((t) => t.unitId === unitId);
-  const selectedTeacher = currentUnitTeachers.find((t) => t.id === teacherId) || null;
+  const activeFoundationTeachers = teachers.filter((t) => t.status !== 'Nonaktif');
+  const currentUnitTeachers = activeFoundationTeachers.filter((t) => t.unitId === unitId);
+  const otherUnitTeachers = activeFoundationTeachers.filter((t) => t.unitId !== unitId);
+  const unitLabelMap = new Map(units.map((u) => [u.id, u.name]));
+  const selectableTeachers = isKepalaUnit ? activeFoundationTeachers : currentUnitTeachers;
+
+  const selectedTeacher = selectableTeachers.find((t) => t.id === teacherId) || null;
   const selectedTeacherExistingRoles = selectedTeacher
     ? existingMembers.filter(
         (m) =>
@@ -861,7 +951,7 @@ export function MemberModal({
     if (!nextLevels.includes(structureLevel)) {
       setStructureLevel(nextUnitId === 'YAYASAN' ? 'Pengurus Harian' : 'Koordinator / Bidang');
     }
-    const nextUnitTeachers = teachers.filter((t) => t.unitId === nextUnitId);
+    const nextUnitTeachers = activeFoundationTeachers.filter((t) => t.unitId === nextUnitId);
     if (!canManageLeadership && nextUnitId !== 'YAYASAN') {
       const firstTeacher = nextUnitTeachers[0];
       setTeacherId(firstTeacher?.id || '');
@@ -870,13 +960,28 @@ export function MemberModal({
       setPhone(firstTeacher?.phone || '');
     } else {
       setTeacherId('');
+      if (structureLevel === 'Kepala Unit') {
+        setFullName('');
+      }
+    }
+  };
+
+  const handleStructureLevelChange = (nextLevel: StructureLevel) => {
+    setStructureLevel(nextLevel);
+    setFormError('');
+    if (nextLevel === 'Kepala Unit') {
+      const matched = activeFoundationTeachers.find((t) => t.id === teacherId);
+      if (!matched) {
+        setTeacherId('');
+        setFullName('');
+      }
     }
   };
 
   const handleTeacherSelect = (nextTeacherId: string) => {
     setTeacherId(nextTeacherId);
     setFormError('');
-    const found = currentUnitTeachers.find((t) => t.id === nextTeacherId);
+    const found = selectableTeachers.find((t) => t.id === nextTeacherId);
     if (found) {
       setFullName(found.fullName);
       setEmail(found.email || '');
@@ -885,12 +990,18 @@ export function MemberModal({
       if (!division.trim()) {
         setDivision(found.subject);
       }
+    } else if (isKepalaUnit) {
+      setFullName('');
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    if (isKepalaUnit && !teacherId) {
+      setFormError('Pejabat Kepala Unit wajib dipilih dari daftar Data Guru Yayasan.');
+      return;
+    }
     if (!canManageLeadership && unitId !== 'YAYASAN' && !teacherId) {
       setFormError('Pilih guru yang terdaftar pada unit ini untuk menyusun struktur atau menambah jabatan.');
       return;
@@ -927,7 +1038,7 @@ export function MemberModal({
       subtitle={
         !canManageLeadership
           ? 'Susun struktur atau berikan jabatan tambahan kepada guru yang berada di unit Anda (kecuali Kepala & Pengurus Unit).'
-          : 'Tetapkan pejabat yayasan pusat, Kepala Unit, Pengurus Unit, atau struktur pelaksana unit.'
+          : 'Tetapkan pejabat yayasan pusat, Kepala Unit (wajib dari Data Guru Yayasan), Pengurus Unit, atau pelaksana unit.'
       }
       onClose={onClose}
     >
@@ -960,7 +1071,7 @@ export function MemberModal({
             <label className={labelCls}>Tingkat Struktur</label>
             <select
               value={structureLevel}
-              onChange={(e) => setStructureLevel(e.target.value as StructureLevel)}
+              onChange={(e) => handleStructureLevelChange(e.target.value as StructureLevel)}
               className={inputCls}
             >
               {availableLevels.map((lvl) => (
@@ -975,41 +1086,69 @@ export function MemberModal({
         {unitId !== 'YAYASAN' && (
           <div>
             <label className={labelCls}>
-              {canManageLeadership
-                ? 'Pilih dari Data Guru Unit (Opsional)'
-                : 'Pilih Guru dari Data Unit (Wajib)'}
+              {isKepalaUnit
+                ? 'Pilih Pejabat Kepala Unit dari Data Guru Yayasan (Wajib)'
+                : canManageLeadership
+                  ? 'Pilih dari Data Guru Unit (Opsional)'
+                  : 'Pilih Guru dari Data Unit (Wajib)'}
             </label>
-            {currentUnitTeachers.length === 0 && !canManageLeadership ? (
+            {selectableTeachers.length === 0 && mustPickTeacherFromList ? (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
-                Belum ada data guru terdaftar pada unit ini. Tambahkan guru terlebih dahulu di menu
-                Data Guru.
+                Belum ada data guru aktif yang tersedia. Tambahkan guru terlebih dahulu di menu Data Guru.
               </div>
             ) : (
               <select
                 value={teacherId}
                 onChange={(e) => handleTeacherSelect(e.target.value)}
                 className={inputCls}
-                required={!canManageLeadership}
+                required={mustPickTeacherFromList}
               >
-                {canManageLeadership && (
-                  <option value="">— Input Manual (Di Luar Daftar Guru / Kepala Unit) —</option>
+                {!mustPickTeacherFromList && (
+                  <option value="">— Input Manual (Khusus Non-Kepala Unit) —</option>
                 )}
-                {!canManageLeadership && currentUnitTeachers.length > 0 && (
-                  <option value="">Pilih guru di unit ini...</option>
+                {mustPickTeacherFromList && selectableTeachers.length > 0 && (
+                  <option value="">
+                    {isKepalaUnit
+                      ? '— Pilih Kepala Unit dari Data Guru Yayasan —'
+                      : 'Pilih guru di unit ini...'}
+                  </option>
                 )}
-                {currentUnitTeachers.map((t) => {
-                  const roleCount = existingMembers.filter(
-                    (m) =>
-                      m.unitId === unitId &&
-                      (m.teacherId === t.id ||
-                        m.fullName.trim().toLowerCase() === t.fullName.trim().toLowerCase())
-                  ).length;
-                  return (
-                    <option key={t.id} value={t.id}>
-                      {t.fullName} — {t.subject} ({roleCount} jabatan)
-                    </option>
-                  );
-                })}
+                {isKepalaUnit ? (
+                  <>
+                    {currentUnitTeachers.length > 0 && (
+                      <optgroup label="Guru di Unit Ini">
+                        {currentUnitTeachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.fullName} ({t.nip}) — {t.subject}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {otherUnitTeachers.length > 0 && (
+                      <optgroup label="Guru Yayasan dari Unit Lain">
+                        {otherUnitTeachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.fullName} ({t.nip}) — {unitLabelMap.get(t.unitId) || t.subject}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </>
+                ) : (
+                  currentUnitTeachers.map((t) => {
+                    const roleCount = existingMembers.filter(
+                      (m) =>
+                        m.unitId === unitId &&
+                        (m.teacherId === t.id ||
+                          m.fullName.trim().toLowerCase() === t.fullName.trim().toLowerCase())
+                    ).length;
+                    return (
+                      <option key={t.id} value={t.id}>
+                        {t.fullName} — {t.subject} ({roleCount} jabatan)
+                      </option>
+                    );
+                  })
+                )}
               </select>
             )}
             {selectedTeacherExistingRoles.length > 0 && (
@@ -1031,10 +1170,16 @@ export function MemberModal({
               type="text"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              placeholder="Contoh: Dr. Nabila Putri, M.Pd."
-              readOnly={!canManageLeadership && Boolean(selectedTeacher)}
+              placeholder={
+                isKepalaUnit
+                  ? 'Otomatis terisi dari Data Guru Yayasan'
+                  : 'Contoh: Dr. Nabila Putri, M.Pd.'
+              }
+              readOnly={isKepalaUnit || (!canManageLeadership && Boolean(selectedTeacher))}
               className={`${inputCls} ${
-                !canManageLeadership && selectedTeacher ? 'bg-slate-50 text-slate-700' : ''
+                isKepalaUnit || (!canManageLeadership && selectedTeacher)
+                  ? 'bg-slate-50 text-slate-700 cursor-not-allowed'
+                  : ''
               }`}
               required
             />
@@ -1138,7 +1283,7 @@ export function MemberModal({
           </button>
           <button
             type="submit"
-            disabled={saving || (!canManageLeadership && unitId !== 'YAYASAN' && !teacherId)}
+            disabled={saving || (mustPickTeacherFromList && !teacherId)}
             className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
           >
             {saving ? 'Menyimpan...' : initialMember ? 'Simpan Perubahan' : 'Simpan Jabatan'}
@@ -1161,7 +1306,7 @@ export function TeacherModal({
   initialTeacher?: TeacherRecord | null;
   defaultUnitId?: string;
   onClose: () => void;
-  onSubmit: (data: Omit<TeacherRecord, 'id'>) => Promise<void>;
+  onSubmit: (data: Omit<TeacherRecord, 'id'> & { loginPassword?: string }) => Promise<void>;
   saving: boolean;
 }) {
   const [unitId, setUnitId] = useState(
@@ -1177,30 +1322,51 @@ export function TeacherModal({
   const [joinedYear, setJoinedYear] = useState(
     String(initialTeacher?.joinedYear ?? new Date().getFullYear())
   );
+  const [loginPassword, setLoginPassword] = useState('');
+  const [formError, setFormError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!unitId || !nip.trim() || !fullName.trim()) return;
+    setFormError('');
+    if (!unitId || !nip.trim() || !fullName.trim()) {
+      setFormError('Unit, NIP/Kode Guru, dan nama lengkap wajib diisi.');
+      return;
+    }
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setFormError('Email login guru yang valid wajib diisi agar guru dapat masuk ke aplikasi.');
+      return;
+    }
+    if (!initialTeacher && loginPassword && loginPassword.length < 6) {
+      setFormError('Kata sandi login awal minimal 6 karakter.');
+      return;
+    }
     await onSubmit({
       unitId,
       nip: nip.trim(),
       fullName: fullName.trim(),
       subject: subject.trim() || 'Guru Kelas / Mapel',
       education: education.trim() || undefined,
-      email: email.trim(),
+      email: trimmedEmail,
       phone: phone.trim(),
       status,
       joinedYear: Number(joinedYear) || new Date().getFullYear(),
+      ...(loginPassword ? { loginPassword } : {}),
     });
   };
 
   return (
     <ModalShell
       title={initialTeacher ? 'Ubah Data Guru Unit' : 'Tambah Data Guru Baru'}
-      subtitle="Daftarkan guru/ustadz di bawah unit agar dapat ditugaskan dalam struktur organisasi unit."
+      subtitle="Daftarkan guru/ustadz di bawah unit. Email digunakan sebagai akses masuk ke Portal Guru."
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        {formError && (
+          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-lg">
+            {formError}
+          </p>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className={labelCls}>NIP / Kode Guru</label>
@@ -1293,13 +1459,14 @@ export function TeacherModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className={labelCls}>Email</label>
+            <label className={labelCls}>Email Login Guru (Wajib)</label>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="guru@cendekianusantara.or.id"
               className={inputCls}
+              required
             />
           </div>
           <div>
@@ -1313,6 +1480,24 @@ export function TeacherModal({
             />
           </div>
         </div>
+
+        {!initialTeacher && (
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
+            <label className={labelCls}>Kata Sandi Login Awal (Opsional, min. 6 karakter)</label>
+            <input
+              type="password"
+              minLength={6}
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              placeholder="Kosongkan agar guru mengaktivasi mandiri memakai Email + NIP"
+              className={inputCls}
+            />
+            <p className="text-[11px] text-slate-500">
+              Jika dikosongkan, guru tetap dapat langsung membuat kata sandinya sendiri melalui menu
+              Aktivasi Login Guru menggunakan Email &amp; NIP terdaftar.
+            </p>
+          </div>
+        )}
 
         <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
           <button
@@ -1583,29 +1768,44 @@ export function FoundationProfileModal({
 }: {
   foundation: FoundationInfo;
   onClose: () => void;
-  onSubmit: (data: Partial<FoundationInfo>) => Promise<void>;
+  onSubmit: (data: Partial<FoundationInfo>) => Promise<boolean | void>;
   saving: boolean;
 }) {
   const [name, setName] = useState(foundation.name);
   const [tagline, setTagline] = useState(foundation.tagline);
   const [legalNumber, setLegalNumber] = useState(foundation.legalNumber);
+  const [establishedYear, setEstablishedYear] = useState(String(foundation.establishedYear));
   const [chairperson, setChairperson] = useState(foundation.chairperson);
   const [headquarters, setHeadquarters] = useState(foundation.headquarters);
   const [email, setEmail] = useState(foundation.email);
   const [phone, setPhone] = useState(foundation.phone);
+  const [heroGreeting, setHeroGreeting] = useState(
+    foundation.heroGreeting || "Assalamu'alaikum Warahmatullahi Wabarakatuh"
+  );
+  const [heroTitle, setHeroTitle] = useState(
+    foundation.heroTitle ||
+      'Pendidikan Islam Terpadu: Formal, Non Formal, Extrakurikuler, dan Organisasi.'
+  );
   const [vision, setVision] = useState(foundation.vision);
   const [missionText, setMissionText] = useState(foundation.mission.join('\n'));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedYear = Number(establishedYear);
     await onSubmit({
       name: name.trim(),
       tagline: tagline.trim(),
       legalNumber: legalNumber.trim(),
+      establishedYear:
+        Number.isFinite(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100
+          ? Math.round(parsedYear)
+          : foundation.establishedYear,
       chairperson: chairperson.trim(),
       headquarters: headquarters.trim(),
       email: email.trim(),
       phone: phone.trim(),
+      heroGreeting: heroGreeting.trim(),
+      heroTitle: heroTitle.trim(),
       vision: vision.trim(),
       mission: missionText
         .split('\n')
@@ -1644,8 +1844,8 @@ export function FoundationProfileModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="sm:col-span-2">
             <label className={labelCls}>Nomor Akta / SK Kemenkumham</label>
             <input
               type="text"
@@ -1655,14 +1855,26 @@ export function FoundationProfileModal({
             />
           </div>
           <div>
-            <label className={labelCls}>Alamat Sekretariat Pusat</label>
+            <label className={labelCls}>Tahun Berdiri</label>
             <input
-              type="text"
-              value={headquarters}
-              onChange={(e) => setHeadquarters(e.target.value)}
+              type="number"
+              min={1900}
+              max={2100}
+              value={establishedYear}
+              onChange={(e) => setEstablishedYear(e.target.value)}
               className={inputCls}
             />
           </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Alamat Sekretariat Pusat</label>
+          <input
+            type="text"
+            value={headquarters}
+            onChange={(e) => setHeadquarters(e.target.value)}
+            className={inputCls}
+          />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1681,6 +1893,27 @@ export function FoundationProfileModal({
               type="text"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
+              className={inputCls}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className={labelCls}>Salam Pembuka Banner Hero</label>
+            <input
+              type="text"
+              value={heroGreeting}
+              onChange={(e) => setHeroGreeting(e.target.value)}
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Judul Utama Banner Hero</label>
+            <input
+              type="text"
+              value={heroTitle}
+              onChange={(e) => setHeroTitle(e.target.value)}
               className={inputCls}
             />
           </div>
@@ -2561,6 +2794,21 @@ export function CurriculumStandardModal({
     initialStandard?.competencyFocus ?? ''
   );
 
+  const handleYearChange = (nextYearId: string) => {
+    setAcademicYearId(nextYearId);
+    const nextList = subjects.filter((s) => !nextYearId || s.academicYearId === nextYearId);
+    if (nextList.length > 0 && !nextList.some((s) => s.id === subjectId)) {
+      setSubjectId(nextList[0].id);
+    }
+  };
+
+  const parseNumericClamped = (raw: string, fallback: number): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : fallback;
+  };
+
   const totalWeight =
     (Number(formativeWeight) || 0) + (Number(midtermWeight) || 0) + (Number(finalWeight) || 0);
 
@@ -2571,10 +2819,10 @@ export function CurriculumStandardModal({
       unitId: unit.id,
       academicYearId,
       subjectId,
-      kkmScore: Math.min(100, Math.max(0, Number(kkmScore) || 75)),
-      formativeWeight: Math.min(100, Math.max(0, Number(formativeWeight) || 40)),
-      midtermWeight: Math.min(100, Math.max(0, Number(midtermWeight) || 25)),
-      finalWeight: Math.min(100, Math.max(0, Number(finalWeight) || 35)),
+      kkmScore: parseNumericClamped(kkmScore, 75),
+      formativeWeight: parseNumericClamped(formativeWeight, 40),
+      midtermWeight: parseNumericClamped(midtermWeight, 25),
+      finalWeight: parseNumericClamped(finalWeight, 35),
       competencyFocus: competencyFocus.trim(),
       syllabusStatus,
     });
@@ -2592,7 +2840,7 @@ export function CurriculumStandardModal({
             <label className={labelCls}>Tahun Ajaran</label>
             <select
               value={academicYearId}
-              onChange={(e) => setAcademicYearId(e.target.value)}
+              onChange={(e) => handleYearChange(e.target.value)}
               className={inputCls}
               required
             >
@@ -2873,6 +3121,243 @@ export function CalendarEventModal({
             className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
           >
             {saving ? 'Menyimpan...' : initialEvent ? 'Simpan Perubahan' : 'Simpan Agenda'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function TeacherPasswordModal({
+  teacher,
+  loginSummary,
+  canChangeRole,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  teacher: TeacherRecord;
+  loginSummary?: TeacherLoginSummary | null;
+  canChangeRole: boolean;
+  onClose: () => void;
+  onSubmit: (payload: { teacherId: string; password: string; role?: UserRole }) => Promise<void>;
+  saving: boolean;
+}) {
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [role, setRole] = useState<UserRole>(
+    loginSummary?.accountRole === 'PENGURUS_UNIT' ? 'PENGURUS_UNIT' : 'GURU'
+  );
+  const [formError, setFormError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    if (password.length < 6) {
+      setFormError('Kata sandi minimal 6 karakter.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setFormError('Konfirmasi kata sandi tidak cocok.');
+      return;
+    }
+    await onSubmit({
+      teacherId: teacher.id,
+      password,
+      ...(canChangeRole ? { role } : {}),
+    });
+  };
+
+  return (
+    <ModalShell
+      title="Atur Kata Sandi Login Guru"
+      subtitle="Tetapkan atau reset kata sandi akun login agar guru dapat mengakses Portal Guru."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {formError && (
+          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-lg">
+            {formError}
+          </p>
+        )}
+
+        <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-1">
+          <p className="font-semibold text-slate-900">{teacher.fullName}</p>
+          <p className="text-slate-600 font-mono">
+            NIP: {teacher.nip} · Email: {teacher.email || '(Belum diisi)'}
+          </p>
+          <p className="text-slate-500">
+            Status Akun:{' '}
+            <span className="font-medium text-slate-800">
+              {loginSummary?.hasAccount
+                ? `Sudah Aktif (${loginSummary.accountRole === 'PENGURUS_UNIT' ? 'Pengurus Unit' : loginSummary.accountRole === 'PENGURUS_YAYASAN' ? 'Pengurus Yayasan' : 'Guru'})`
+                : 'Belum Diaktivasi'}
+            </span>
+          </p>
+        </div>
+
+        {!teacher.email?.includes('@') && (
+          <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg">
+            Lengkapi alamat email guru pada menu Ubah Data Guru terlebih dahulu sebelum mengatur kata sandi.
+          </p>
+        )}
+
+        {canChangeRole && loginSummary?.accountRole !== 'PENGURUS_YAYASAN' && (
+          <div>
+            <label className={labelCls}>Peran Login</label>
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as UserRole)}
+              className={inputCls}
+            >
+              <option value="GURU">Guru Yayasan (Portal Guru &amp; Panitia PPDB jika ditugaskan)</option>
+              <option value="PENGURUS_UNIT">Pengurus Unit (Manajemen Operasional Unit)</option>
+            </select>
+          </div>
+        )}
+
+        <div>
+          <label className={labelCls}>Kata Sandi Baru (minimal 6 karakter)</label>
+          <input
+            type="password"
+            minLength={6}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="••••••••"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div>
+          <label className={labelCls}>Ulangi Kata Sandi Baru</label>
+          <input
+            type="password"
+            minLength={6}
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="••••••••"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !teacher.email?.includes('@')}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : 'Simpan Kata Sandi'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+export function ChangePasswordModal({
+  userFullName,
+  onClose,
+  onSubmit,
+  saving,
+}: {
+  userFullName: string;
+  onClose: () => void;
+  onSubmit: (payload: { currentPassword: string; newPassword: string }) => Promise<void>;
+  saving: boolean;
+}) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [formError, setFormError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    if (!currentPassword || newPassword.length < 6) {
+      setFormError('Kata sandi saat ini dan kata sandi baru (minimal 6 karakter) wajib diisi.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setFormError('Konfirmasi kata sandi baru tidak cocok.');
+      return;
+    }
+    await onSubmit({ currentPassword, newPassword });
+  };
+
+  return (
+    <ModalShell
+      title="Ubah Kata Sandi Akun"
+      subtitle={`Perbarui kata sandi masuk untuk ${userFullName}.`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {formError && (
+          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-lg">
+            {formError}
+          </p>
+        )}
+
+        <div>
+          <label className={labelCls}>Kata Sandi Saat Ini</label>
+          <input
+            type="password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="Masukkan kata sandi saat ini"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div>
+          <label className={labelCls}>Kata Sandi Baru (minimal 6 karakter)</label>
+          <input
+            type="password"
+            minLength={6}
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="••••••••"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div>
+          <label className={labelCls}>Ulangi Kata Sandi Baru</label>
+          <input
+            type="password"
+            minLength={6}
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="••••••••"
+            className={inputCls}
+            required
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+          >
+            {saving ? 'Menyimpan...' : 'Simpan Kata Sandi Baru'}
           </button>
         </div>
       </form>

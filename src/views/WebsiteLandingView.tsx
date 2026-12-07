@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   CalendarDays,
   CheckCircle2,
   ClipboardCheck,
+  Download,
+  Eye,
   FileText,
   Lock,
   Mail,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react';
 import { FoundationLogo } from '../components/FoundationLogo';
 import { UnitStructureChart, YayasanStructureChart } from '../components/OrgStructureChart';
+import { PdfBlobViewer } from '../components/PdfBlobViewer';
 import {
   PpdbRegistrationSlipModal,
   PpdbRegistrationSlipSheet,
@@ -26,6 +29,8 @@ import { ResilientImage } from '../components/ResilientImage';
 import { ProgramStatusText } from '../components/StatusText';
 import { api } from '../lib/api';
 import { formatCompactIDR, formatNumberID } from '../lib/format';
+import { downloadPpdbRegistrationSlipPdf } from '../lib/pdfExport';
+import { resolveWebsiteDisplayConfig } from '../lib/websiteDefaults';
 import type {
   AuthUser,
   FoundationUnit,
@@ -109,6 +114,19 @@ export function WebsiteLandingView({
     unitBoard = [],
     ppdbUnits = [],
   } = site;
+  const webCfg = useMemo(
+    () => resolveWebsiteDisplayConfig(foundation.websiteConfig),
+    [foundation.websiteConfig]
+  );
+  const hiddenUnitIdsSet = useMemo(
+    () => new Set(webCfg.hiddenUnitIds || []),
+    [webCfg.hiddenUnitIds]
+  );
+  const visibleDirectoryUnits = useMemo(
+    () => units.filter((u) => !hiddenUnitIdsSet.has(u.id)),
+    [units, hiddenUnitIdsSet]
+  );
+
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | UnitCategory>('ALL');
   const [activeStructureScope, setActiveStructureScope] = useState<string>('YAYASAN');
   const [activeUnitDetail, setActiveUnitDetail] = useState<FoundationUnit | null>(null);
@@ -174,6 +192,13 @@ export function WebsiteLandingView({
     slip: PublicPpdbSlipSummary;
   } | null>(null);
   const [printSlip, setPrintSlip] = useState<PublicPpdbSlipSummary | null>(null);
+  const [previewUploadedDoc, setPreviewUploadedDoc] =
+    useState<PpdbDocumentUploadPayload | null>(null);
+  const [savingDirectPdf, setSavingDirectPdf] = useState(false);
+
+  const ppdbModalBodyRef = useRef<HTMLDivElement>(null);
+  const fileInputRefs = useRef<Partial<Record<PpdbDocumentType, HTMLInputElement | null>>>({});
+  const pickingFileRef = useRef(false);
 
   const effectiveGuardian = useMemo<ParentPersonIdentity>(() => {
     if (guardianSource === 'SAMA_AYAH') return fatherData;
@@ -199,15 +224,51 @@ export function WebsiteLandingView({
   }, [openPpdbUnitIdsSet]);
 
   useEffect(() => {
+    if (
+      activeStructureScope !== 'YAYASAN' &&
+      !visibleDirectoryUnits.some((u) => u.id === activeStructureScope)
+    ) {
+      setActiveStructureScope('YAYASAN');
+    }
+  }, [activeStructureScope, visibleDirectoryUnits]);
+
+  useEffect(() => {
     if (!ppdbModalOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setPpdbModalOpen(false);
+    let releaseTimer: number | undefined;
+    const handleWindowFocus = () => {
+      if (pickingFileRef.current) {
+        releaseTimer = window.setTimeout(() => {
+          pickingFileRef.current = false;
+        }, 450);
       }
     };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (previewUploadedDoc) {
+        setPreviewUploadedDoc(null);
+        return;
+      }
+      if (printSlip) {
+        setPrintSlip(null);
+        return;
+      }
+      if (pickingFileRef.current) {
+        return;
+      }
+      // Keep multi-step modal open if user is uploading docs on step 4
+      if (ppdbStep === 4) {
+        return;
+      }
+      setPpdbModalOpen(false);
+    };
+    window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [ppdbModalOpen]);
+    return () => {
+      if (releaseTimer) window.clearTimeout(releaseTimer);
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [ppdbModalOpen, ppdbStep, previewUploadedDoc, printSlip]);
 
   const previewPpdbUnit = useMemo(
     () => units.find((u) => u.id === previewPpdbUnitId) || null,
@@ -320,18 +381,45 @@ export function WebsiteLandingView({
     }
   };
 
-  const handleSelectPpdbFile = (docType: PpdbDocumentType, file: File | null) => {
+  const resolveAllowedMime = (file: File): string | null => {
+    const rawMime = (file.type || '').toLowerCase().trim();
+    if (rawMime === 'image/jpg' || rawMime === 'image/pjpeg') return 'image/jpeg';
+    if (
+      rawMime === 'application/pdf' ||
+      rawMime === 'image/jpeg' ||
+      rawMime === 'image/png' ||
+      rawMime === 'image/webp'
+    ) {
+      return rawMime;
+    }
+    const lowerName = (file.name || '').toLowerCase();
+    if (lowerName.endsWith('.pdf')) return 'application/pdf';
+    if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return 'image/jpeg';
+    if (lowerName.endsWith('.png')) return 'image/png';
+    if (lowerName.endsWith('.webp')) return 'image/webp';
+    return null;
+  };
+
+  const handleSelectPpdbFile = (
+    docType: PpdbDocumentType,
+    file: File | null,
+    inputEl?: HTMLInputElement | null
+  ) => {
+    pickingFileRef.current = false;
     setPpdbError('');
     if (!file) {
+      if (inputEl) inputEl.value = '';
       setUploadedDocs((prev) => ({ ...prev, [docType]: undefined }));
       return;
     }
-    const allowedMimes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
-    if (!allowedMimes.includes(file.type.toLowerCase())) {
+    const normalizedMime = resolveAllowedMime(file);
+    if (!normalizedMime) {
+      if (inputEl) inputEl.value = '';
       setPpdbError(`Format file ${docType} harus PDF, JPG, PNG, atau WEBP.`);
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
+      if (inputEl) inputEl.value = '';
       setPpdbError(`Ukuran file ${docType} melebihi batas maksimal 2 MB.`);
       return;
     }
@@ -348,7 +436,7 @@ export function WebsiteLandingView({
         [docType]: {
           docType,
           fileName: file.name,
-          mimeType: file.type.toLowerCase(),
+          mimeType: normalizedMime,
           dataBase64: base64,
           sizeBytes: file.size,
         },
@@ -356,6 +444,11 @@ export function WebsiteLandingView({
     };
     reader.onerror = () => {
       setPpdbError(`Gagal membaca file ${docType}.`);
+    };
+    reader.onloadend = () => {
+      if (inputEl) {
+        inputEl.value = '';
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -371,10 +464,19 @@ export function WebsiteLandingView({
 
   const categories = FOUR_CATEGORIES;
 
+  useEffect(() => {
+    if (
+      targetUnitId !== 'YAYASAN' &&
+      !visibleDirectoryUnits.some((u) => u.id === targetUnitId)
+    ) {
+      setTargetUnitId('YAYASAN');
+    }
+  }, [targetUnitId, visibleDirectoryUnits]);
+
   const filteredUnits = useMemo(() => {
-    if (selectedCategory === 'ALL') return units;
-    return units.filter((u) => u.category === selectedCategory);
-  }, [units, selectedCategory]);
+    if (selectedCategory === 'ALL') return visibleDirectoryUnits;
+    return visibleDirectoryUnits.filter((u) => u.category === selectedCategory);
+  }, [visibleDirectoryUnits, selectedCategory]);
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
 
@@ -475,10 +577,25 @@ export function WebsiteLandingView({
         'Ijazah / SKL': undefined,
       });
       setPpdbStep(1);
+      ppdbModalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       setPpdbError(err instanceof Error ? err.message : 'Gagal mengirim formulir pendaftaran.');
+      ppdbModalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSubmittingPpdb(false);
+    }
+  };
+
+  const handleSaveReceiptPdfDirect = async (slip: PublicPpdbSlipSummary) => {
+    setSavingDirectPdf(true);
+    try {
+      await downloadPpdbRegistrationSlipPdf(foundation, { kind: 'public', slip });
+    } catch (err) {
+      setPpdbError(
+        err instanceof Error ? err.message : 'Gagal membuat file PDF bukti pendaftaran.'
+      );
+    } finally {
+      setSavingDirectPdf(false);
     }
   };
 
@@ -665,7 +782,7 @@ export function WebsiteLandingView({
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark + Official Logo */}
           <a
-            href="#beranda"
+            href={webCfg.showHeroSection ? '#beranda' : '#'}
             className="inline-flex items-center gap-2.5 text-lg font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
             style={{ fontFamily: 'var(--font-display)' }}
           >
@@ -673,41 +790,59 @@ export function WebsiteLandingView({
             <span>{foundation.name}</span>
           </a>
 
-          {/* Zone 2: 5 concise single-line navigation links */}
+          {/* Zone 2: Concise single-line navigation links synchronized with enabled sections */}
           <nav
             aria-label="Navigasi situs yayasan"
             className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
           >
-            <a
-              href="#beranda"
-              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-            >
-              Beranda
-            </a>
-            <a
-              href="#tentang"
-              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-            >
-              Tentang
-            </a>
-            <a
-              href="#unit-kerja"
-              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-            >
-              Unit Kerja
-            </a>
-            <a
-              href="#ppdb"
-              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-            >
-              PPDB
-            </a>
-            <a
-              href="#kontak"
-              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-            >
-              Kontak
-            </a>
+            {webCfg.showHeroSection && (
+              <a
+                href="#beranda"
+                className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Beranda
+              </a>
+            )}
+            {webCfg.showAboutSection && (
+              <a
+                href="#tentang"
+                className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Tentang
+              </a>
+            )}
+            {webCfg.showUnitsSection && (
+              <a
+                href="#unit-kerja"
+                className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Unit Kerja
+              </a>
+            )}
+            {webCfg.showProgramsSection && (
+              <a
+                href="#program"
+                className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Program
+              </a>
+            )}
+            {webCfg.showPpdbSection && (
+              <a
+                href="#ppdb"
+                className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                PPDB
+              </a>
+            )}
+            {webCfg.showContactSection && (
+              <a
+                href="#kontak"
+                className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Kontak
+              </a>
+            )}
           </nav>
 
           {/* Zone 3: Single Primary Action */}
@@ -720,7 +855,7 @@ export function WebsiteLandingView({
               >
                 Buka Dasbor
               </button>
-            ) : (
+            ) : webCfg.showLoginButton ? (
               <button
                 type="button"
                 onClick={onOpenLogin}
@@ -728,785 +863,841 @@ export function WebsiteLandingView({
               >
                 Masuk Pengurus
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </header>
 
       <main className="flex-1">
         {/* Section 1: Institutional Hero + Proof Strip */}
-        <section id="beranda" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-12">
-          <div className="bg-white border border-stone-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-            <div className="lg:col-span-6 p-6 sm:p-10 flex flex-col justify-between gap-8">
-              <div>
-                <div className="flex items-center gap-3.5 mb-4">
-                  <FoundationLogo src={foundation.logoUrl} alt={`Logo ${foundation.name}`} size="md" />
+        {(webCfg.showHeroSection || webCfg.showStatsStrip) && (
+          <section id="beranda" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-12">
+            {webCfg.showHeroSection && (
+              <div className="bg-white border border-stone-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+                <div className="lg:col-span-6 p-6 sm:p-10 flex flex-col justify-between gap-8">
                   <div>
-                    <p className="text-xs font-medium text-emerald-900">
-                      Assalamu&apos;alaikum Warahmatullahi Wabarakatuh
-                    </p>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {foundation.legalNumber} · Berdiri {foundation.establishedYear}
+                    <div className="flex items-center gap-3.5 mb-4">
+                      <FoundationLogo src={foundation.logoUrl} alt={`Logo ${foundation.name}`} size="md" />
+                      <div>
+                        <p className="text-xs font-medium text-emerald-900">
+                          {foundation.heroGreeting || "Assalamu'alaikum Warahmatullahi Wabarakatuh"}
+                        </p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {foundation.legalNumber} · Berdiri {foundation.establishedYear}
+                        </p>
+                      </div>
+                    </div>
+                    <h1
+                      className="text-3xl sm:text-4xl lg:text-[2.6rem] font-semibold text-slate-900 leading-[1.15]"
+                      style={{ fontFamily: 'var(--font-display)' }}
+                    >
+                      {foundation.heroTitle ||
+                        'Pendidikan Islam Terpadu: Formal, Non Formal, Extrakurikuler, dan Organisasi.'}
+                    </h1>
+                    <p className="text-base text-slate-600 leading-relaxed mt-4 max-w-xl">
+                      {foundation.tagline}
                     </p>
                   </div>
+
+                  {(webCfg.showHeroPpdbButton || webCfg.showUnitsSection) && (
+                    <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-stone-200">
+                      {webCfg.showHeroPpdbButton && (
+                        <button
+                          type="button"
+                          onClick={() => openPpdbPopup()}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-emerald-900 rounded-lg hover:bg-emerald-950 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <span>Pendaftaran Siswa/Santri Baru</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      )}
+                      {webCfg.showUnitsSection && (
+                        <a
+                          href="#unit-kerja"
+                          className="px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          Jelajahi Unit Kerja
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <h1
-                  className="text-3xl sm:text-4xl lg:text-[2.6rem] font-semibold text-slate-900 leading-[1.15]"
-                  style={{ fontFamily: 'var(--font-display)' }}
-                >
-                  Pendidikan Islam Terpadu: Formal, Non Formal, Extrakurikuler, dan Organisasi.
-                </h1>
-                <p className="text-base text-slate-600 leading-relaxed mt-4 max-w-xl">
-                  {foundation.tagline}
-                </p>
+
+                <div className="lg:col-span-6 min-h-[260px] lg:min-h-[420px] bg-stone-100 border-t lg:border-t-0 lg:border-l border-stone-200">
+                  <ResilientImage
+                    src={foundation.heroImage}
+                    alt={`Kompleks ${foundation.name}`}
+                    fallbackTitle={foundation.name}
+                    fallbackSubtitle={foundation.headquarters}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
               </div>
+            )}
 
-              <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-stone-200">
-                <button
-                  type="button"
-                  onClick={() => openPpdbPopup()}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-emerald-900 rounded-lg hover:bg-emerald-950 transition-colors whitespace-nowrap shrink-0"
-                >
-                  <span>Pendaftaran Siswa/Santri Baru</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <a
-                  href="#unit-kerja"
-                  className="px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors whitespace-nowrap shrink-0"
-                >
-                  Jelajahi Unit Kerja
-                </a>
-              </div>
-            </div>
-
-            <div className="lg:col-span-6 min-h-[260px] lg:min-h-[420px] bg-stone-100 border-t lg:border-t-0 lg:border-l border-stone-200">
-              <ResilientImage
-                src={foundation.heroImage}
-                alt={`Kompleks ${foundation.name}`}
-                fallbackTitle={foundation.name}
-                fallbackSubtitle={foundation.headquarters}
-                className="w-full h-full object-cover"
-              />
-            </div>
-          </div>
-
-          {/* 4-Column Quantified Proof Strip */}
-          <dl className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-5">
-            <div className="bg-white border border-stone-200 rounded-xl p-5">
-              <dt className="text-xs text-slate-500">Unit Operasional</dt>
-              <dd className="text-2xl font-semibold text-slate-900 mt-1.5 tabular-nums">
-                {units.length} Unit Aktif
-              </dd>
-              <p className="text-xs text-slate-500 mt-1">SD/MI, SMP/MTs, SMA/MA, TPQ & Madin</p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <dt className="text-xs text-slate-500">Penerima Manfaat</dt>
-              <dd className="text-2xl font-semibold text-slate-900 mt-1.5 tabular-nums">
-                {formatNumberID(totalBeneficiaries)}+ Jiwa
-              </dd>
-              <p className="text-xs text-slate-500 mt-1">Terlayani sepanjang tahun 2026</p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <dt className="text-xs text-slate-500">Kelolaan Program</dt>
-              <dd className="text-2xl font-semibold text-slate-900 mt-1.5 font-mono tabular-nums">
-                {formatCompactIDR(totalBudget)}
-              </dd>
-              <p className="text-xs text-slate-500 mt-1">Total pagu tahunan seluruh unit</p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <dt className="text-xs text-slate-500">Pengabdian Lembaga</dt>
-              <dd className="text-2xl font-semibold text-slate-900 mt-1.5 tabular-nums">
-                {activeYears} Tahun
-              </dd>
-              <p className="text-xs text-slate-500 mt-1">Berdiri sejak {foundation.establishedYear}</p>
-            </div>
-          </dl>
-        </section>
+            {/* Quantified Proof Strip */}
+            {webCfg.showStatsStrip && (
+              <dl
+                className={`grid grid-cols-2 ${
+                  webCfg.showBudgetStat ? 'lg:grid-cols-4' : 'sm:grid-cols-3'
+                } gap-4 ${webCfg.showHeroSection ? 'mt-5' : ''}`}
+              >
+                <div className="bg-white border border-stone-200 rounded-xl p-5">
+                  <dt className="text-xs text-slate-500">Unit Operasional</dt>
+                  <dd className="text-2xl font-semibold text-slate-900 mt-1.5 tabular-nums">
+                    {units.length} Unit Aktif
+                  </dd>
+                  <p className="text-xs text-slate-500 mt-1">SD/MI, SMP/MTs, SMA/MA, TPQ &amp; Madin</p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-5">
+                  <dt className="text-xs text-slate-500">Penerima Manfaat</dt>
+                  <dd className="text-2xl font-semibold text-slate-900 mt-1.5 tabular-nums">
+                    {formatNumberID(totalBeneficiaries)}+ Jiwa
+                  </dd>
+                  <p className="text-xs text-slate-500 mt-1">Terlayani sepanjang tahun 2026</p>
+                </div>
+                {webCfg.showBudgetStat && (
+                  <div className="bg-white border border-slate-200 rounded-xl p-5">
+                    <dt className="text-xs text-slate-500">Kelolaan Program</dt>
+                    <dd className="text-2xl font-semibold text-slate-900 mt-1.5 font-mono tabular-nums">
+                      {formatCompactIDR(totalBudget)}
+                    </dd>
+                    <p className="text-xs text-slate-500 mt-1">Total pagu tahunan seluruh unit</p>
+                  </div>
+                )}
+                <div className="bg-white border border-slate-200 rounded-xl p-5">
+                  <dt className="text-xs text-slate-500">Pengabdian Lembaga</dt>
+                  <dd className="text-2xl font-semibold text-slate-900 mt-1.5 tabular-nums">
+                    {activeYears} Tahun
+                  </dd>
+                  <p className="text-xs text-slate-500 mt-1">Berdiri sejak {foundation.establishedYear}</p>
+                </div>
+              </dl>
+            )}
+          </section>
+        )}
 
         {/* Section 2: Tentang, Mandat & Struktur Organisasi */}
-        <section id="tentang" className="bg-white border-y border-slate-200 py-14">
-          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-              <div className="lg:col-span-5">
-                <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
-                  Visi & Mandat Yayasan
-                </p>
-                <blockquote
-                  className="text-2xl sm:text-[1.75rem] italic text-slate-900 mt-3 leading-snug"
-                  style={{ fontFamily: 'var(--font-display)' }}
-                >
-                  “{foundation.vision}”
-                </blockquote>
-                <p className="text-xs text-slate-500 mt-6 pt-4 border-t border-slate-200">
-                  {foundation.chairperson} · Ketua Umum {foundation.name}
-                </p>
+        {webCfg.showAboutSection && (
+          <section id="tentang" className="bg-white border-y border-slate-200 py-14">
+            <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+                <div className="lg:col-span-5">
+                  <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
+                    Visi &amp; Mandat Yayasan
+                  </p>
+                  <blockquote
+                    className="text-2xl sm:text-[1.75rem] italic text-slate-900 mt-3 leading-snug"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    “{foundation.vision}”
+                  </blockquote>
+                  <p className="text-xs text-slate-500 mt-6 pt-4 border-t border-slate-200">
+                    {foundation.chairperson} · Ketua Umum {foundation.name}
+                  </p>
+                </div>
+
+                <div className="lg:col-span-7">
+                  <p className="text-xs uppercase tracking-widest text-slate-500 font-medium mb-4">
+                    Pilar Pengabdian Yayasan
+                  </p>
+                  <ol className="divide-y divide-slate-200 border-y border-slate-200">
+                    {foundation.mission.map((item, idx) => (
+                      <li key={idx} className="py-4 flex items-baseline gap-4">
+                        <span className="font-mono text-xs font-semibold text-emerald-800 tabular-nums shrink-0">
+                          0{idx + 1}.
+                        </span>
+                        <p className="text-sm sm:text-base text-slate-700 leading-relaxed">{item}</p>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
               </div>
 
-              <div className="lg:col-span-7">
-                <p className="text-xs uppercase tracking-widest text-slate-500 font-medium mb-4">
-                  Empat Pilar Pengabdian
+              {/* Struktur Organisasi Yayasan & Struktur Unit */}
+              {webCfg.showOrgStructure && (
+                <div className="pt-10 border-t border-slate-200 space-y-6">
+                  <div className="flex flex-wrap items-end justify-between gap-4">
+                    <div>
+                      <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
+                        Tata Kelola Lembaga
+                      </p>
+                      <h2
+                        className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
+                        style={{ fontFamily: 'var(--font-display)' }}
+                      >
+                        Struktur Yayasan &amp; Struktur Unit Kerja
+                      </h2>
+                    </div>
+
+                    <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setActiveStructureScope('YAYASAN')}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                          activeStructureScope === 'YAYASAN'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Struktur Yayasan
+                      </button>
+                      {visibleDirectoryUnits.map((u) => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => setActiveStructureScope(u.id)}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                            activeStructureScope === u.id
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {u.unitType ? u.unitType.split(' (')[0] : u.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {activeStructureScope === 'YAYASAN' ? (
+                    <YayasanStructureChart
+                      foundationName={foundation.name}
+                      logoUrl={foundation.logoUrl}
+                      members={centralBoard}
+                      units={visibleDirectoryUnits}
+                      onSelectUnit={(unitId) => setActiveStructureScope(unitId)}
+                    />
+                  ) : (
+                    (() => {
+                      const selectedUnit = unitMap.get(activeStructureScope);
+                      if (!selectedUnit) return null;
+                      return (
+                        <UnitStructureChart
+                          unit={selectedUnit}
+                          members={unitBoard.filter((m) => m.unitId === selectedUnit.id)}
+                        />
+                      );
+                    })()
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Section 3: Direktori Unit Kerja di Bawah Naungan */}
+        {webCfg.showUnitsSection && (
+          <section id="unit-kerja" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-14">
+            <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
+              <div>
+                <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
+                  Struktur Pelaksana
                 </p>
-                <ol className="divide-y divide-slate-200 border-y border-slate-200">
-                  {foundation.mission.map((item, idx) => (
-                    <li key={idx} className="py-4 flex items-baseline gap-4">
-                      <span className="font-mono text-xs font-semibold text-emerald-800 tabular-nums shrink-0">
-                        0{idx + 1}.
-                      </span>
-                      <p className="text-sm sm:text-base text-slate-700 leading-relaxed">{item}</p>
-                    </li>
-                  ))}
-                </ol>
+                <h2
+                  className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  Unit Kerja di Bawah Yayasan
+                </h2>
+              </div>
+
+              {/* Interactive Segmented Category Filter */}
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory('ALL')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    selectedCategory === 'ALL'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Semua Unit
+                </button>
+                {categories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      selectedCategory === cat
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {/* Struktur Organisasi Yayasan & Struktur Unit */}
-            <div className="pt-10 border-t border-slate-200 space-y-6">
-              <div className="flex flex-wrap items-end justify-between gap-4">
+            {filteredUnits.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+                Belum ada unit kerja yang ditampilkan untuk kategori ini.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {filteredUnits.map((unit) => {
+                  const unitProgramCount = programs.filter((p) => p.unitId === unit.id).length;
+                  return (
+                    <article
+                      key={unit.id}
+                      className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+                    >
+                      <div className="aspect-[16/9] w-full bg-slate-100 border-b border-slate-200 overflow-hidden">
+                        <ResilientImage
+                          src={unit.imageUrl}
+                          alt={unit.name}
+                          fallbackTitle={unit.name}
+                          fallbackSubtitle={`${unit.code} · ${unit.category}`}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="p-6 flex-1 flex flex-col justify-between gap-5">
+                        <div>
+                          <p className="text-xs font-mono text-slate-500 tabular-nums">
+                            {unit.code} · {unit.category}
+                            {unit.unitType ? ` · ${unit.unitType}` : ''}
+                          </p>
+                          <h3
+                            className="text-xl font-semibold text-slate-900 mt-1.5"
+                            style={{ fontFamily: 'var(--font-display)' }}
+                          >
+                            {unit.name}
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-1">{unit.location}</p>
+                          <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
+                            {unit.description}
+                          </p>
+                        </div>
+
+                        <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                          <div className="text-xs text-slate-500 tabular-nums">
+                            Kepala: <span className="font-medium text-slate-800">{unit.headName}</span> ·{' '}
+                            {formatNumberID(unit.beneficiariesCount)} penerima · {unitProgramCount} program
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveUnitDetail(unit)}
+                            className="text-xs font-medium text-emerald-800 hover:text-emerald-950 whitespace-nowrap"
+                          >
+                            Detail Program →
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Section 4: Program Berjalan & Transparansi */}
+        {webCfg.showProgramsSection && (
+          <section id="program" className="bg-white border-y border-slate-200 py-14">
+            <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8">
+              <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
                 <div>
                   <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
-                    Tata Kelola Lembaga
+                    Transparansi Kinerja
                   </p>
                   <h2
                     className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
                     style={{ fontFamily: 'var(--font-display)' }}
                   >
-                    Struktur Yayasan & Struktur Unit Kerja
+                    Program Berjalan di Setiap Unit
                   </h2>
                 </div>
-
-                <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setActiveStructureScope('YAYASAN')}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                      activeStructureScope === 'YAYASAN'
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Struktur Yayasan
-                  </button>
-                  {units.map((u) => (
-                    <button
-                      key={u.id}
-                      type="button"
-                      onClick={() => setActiveStructureScope(u.id)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        activeStructureScope === u.id
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {u.unitType ? u.unitType.split(' (')[0] : u.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {activeStructureScope === 'YAYASAN' ? (
-                <YayasanStructureChart
-                  foundationName={foundation.name}
-                  logoUrl={foundation.logoUrl}
-                  members={centralBoard}
-                  units={units}
-                  onSelectUnit={(unitId) => setActiveStructureScope(unitId)}
-                />
-              ) : (
-                (() => {
-                  const selectedUnit = unitMap.get(activeStructureScope);
-                  if (!selectedUnit) return null;
-                  return (
-                    <UnitStructureChart
-                      unit={selectedUnit}
-                      members={unitBoard.filter((m) => m.unitId === selectedUnit.id)}
-                    />
-                  );
-                })()
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* Section 3: Direktori Unit Kerja di Bawah Naungan */}
-        <section id="unit-kerja" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-14">
-          <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
-            <div>
-              <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
-                Struktur Pelaksana
-              </p>
-              <h2
-                className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
-                style={{ fontFamily: 'var(--font-display)' }}
-              >
-                Unit Kerja di Bawah Yayasan
-              </h2>
-            </div>
-
-            {/* Interactive Segmented Category Filter */}
-            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-              <button
-                type="button"
-                onClick={() => setSelectedCategory('ALL')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  selectedCategory === 'ALL'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Semua Unit
-              </button>
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    selectedCategory === cat
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {filteredUnits.map((unit) => {
-              const unitProgramCount = programs.filter((p) => p.unitId === unit.id).length;
-              return (
-                <article
-                  key={unit.id}
-                  className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
-                >
-                  <div className="aspect-[16/9] w-full bg-slate-100 border-b border-slate-200 overflow-hidden">
-                    <ResilientImage
-                      src={unit.imageUrl}
-                      alt={unit.name}
-                      fallbackTitle={unit.name}
-                      fallbackSubtitle={`${unit.code} · ${unit.category}`}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="p-6 flex-1 flex flex-col justify-between gap-5">
-                    <div>
-                      <p className="text-xs font-mono text-slate-500 tabular-nums">
-                        {unit.code} · {unit.category}
-                        {unit.unitType ? ` · ${unit.unitType}` : ''}
-                      </p>
-                      <h3
-                        className="text-xl font-semibold text-slate-900 mt-1.5"
-                        style={{ fontFamily: 'var(--font-display)' }}
-                      >
-                        {unit.name}
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-1">{unit.location}</p>
-                      <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
-                        {unit.description}
-                      </p>
-                    </div>
-
-                    <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                      <div className="text-xs text-slate-500 tabular-nums">
-                        Kepala: <span className="font-medium text-slate-800">{unit.headName}</span> ·{' '}
-                        {formatNumberID(unit.beneficiariesCount)} penerima · {unitProgramCount} program
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveUnitDetail(unit)}
-                        className="text-xs font-medium text-emerald-800 hover:text-emerald-950 whitespace-nowrap"
-                      >
-                        Detail Program →
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Section 4: Program Berjalan & Transparansi */}
-        <section id="program" className="bg-white border-y border-slate-200 py-14">
-          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
-              <div>
-                <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
-                  Transparansi Kinerja
+                <p className="text-xs text-slate-500">
+                  Diperbarui langsung dari laporan unit pelaksana
                 </p>
-                <h2
-                  className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
-                  style={{ fontFamily: 'var(--font-display)' }}
-                >
-                  Program Berjalan di Setiap Unit
-                </h2>
               </div>
-              <p className="text-xs text-slate-500">
-                Diperbarui langsung dari laporan unit pelaksana
-              </p>
-            </div>
 
-            <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
-              {programs.slice(0, 6).map((prog) => {
-                const unit = unitMap.get(prog.unitId);
-                return (
-                  <div
-                    key={prog.id}
-                    className="p-5 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4"
-                  >
-                    <div className="max-w-2xl">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <ProgramStatusText status={prog.status} />
-                        <span className="text-xs text-slate-500">
-                          {unit ? unit.name : 'Unit Yayasan'} · Target{' '}
-                          <span className="font-mono tabular-nums">
-                            {formatNumberID(prog.targetBeneficiaries)}
-                          </span>{' '}
-                          jiwa
-                        </span>
+              <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
+                {programs.slice(0, 6).map((prog) => {
+                  const unit = unitMap.get(prog.unitId);
+                  return (
+                    <div
+                      key={prog.id}
+                      className="p-5 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="max-w-2xl">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <ProgramStatusText status={prog.status} />
+                          <span className="text-xs text-slate-500">
+                            {unit ? unit.name : 'Unit Yayasan'} · Target{' '}
+                            <span className="font-mono tabular-nums">
+                              {formatNumberID(prog.targetBeneficiaries)}
+                            </span>{' '}
+                            jiwa
+                          </span>
+                        </div>
+                        <h3 className="text-base font-semibold text-slate-900 mt-1">{prog.title}</h3>
+                        {prog.summary && (
+                          <p className="text-sm text-slate-600 mt-1 leading-relaxed">{prog.summary}</p>
+                        )}
                       </div>
-                      <h3 className="text-base font-semibold text-slate-900 mt-1">{prog.title}</h3>
-                      {prog.summary && (
-                        <p className="text-sm text-slate-600 mt-1 leading-relaxed">{prog.summary}</p>
+
+                      {webCfg.showProgramProgress && (
+                        <div className="w-full md:w-52 shrink-0">
+                          <div className="flex items-center justify-between text-xs mb-1.5">
+                            <span className="text-slate-500">Realisasi Lapangan</span>
+                            <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                              {prog.progress}%
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-800 rounded-full"
+                              style={{ width: `${prog.progress}%` }}
+                            />
+                          </div>
+                        </div>
                       )}
                     </div>
-
-                    <div className="w-full md:w-52 shrink-0">
-                      <div className="flex items-center justify-between text-xs mb-1.5">
-                        <span className="text-slate-500">Realisasi Lapangan</span>
-                        <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                          {prog.progress}%
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-800 rounded-full"
-                          style={{ width: `${prog.progress}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* Section 5: Pendaftaran Siswa / Santri Baru (PPDB) */}
-        <section id="ppdb" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 pt-14 pb-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <div className="lg:col-span-6 space-y-5">
-              <div>
-                <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
-                  Penerimaan Peserta Didik Baru
-                </p>
-                <h2
-                  className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
-                  style={{ fontFamily: 'var(--font-display)' }}
+        {webCfg.showPpdbSection && (
+          <section id="ppdb" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 pt-14 pb-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              <div className="lg:col-span-6 space-y-5">
+                <div>
+                  <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
+                    Penerimaan Peserta Didik Baru
+                  </p>
+                  <h2
+                    className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    Pendaftaran Siswa &amp; Santri Baru (PPDB)
+                  </h2>
+                  <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
+                    Calon siswa atau santri dapat mendaftar melalui formulir popup dan bebas memilih
+                    satu atau beberapa lembaga sekaligus di bawah naungan {foundation.name} (Formal,
+                    Non Formal, Extrakurikuler, maupun Organisasi), atau mengosongkan kategori yang
+                    tidak diikuti.
+                  </p>
+                </div>
+
+                {/* Global PPDB Activation Status & Popup Trigger Card */}
+                <div
+                  className={`border rounded-xl p-5 space-y-4 ${
+                    hasAnyOpenPpdb
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : 'bg-amber-50/80 border-amber-200'
+                  }`}
                 >
-                  Pendaftaran Siswa &amp; Santri Baru (PPDB)
-                </h2>
-                <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
-                  Calon siswa atau santri dapat mendaftar melalui formulir popup dan bebas memilih
-                  satu atau beberapa lembaga sekaligus di bawah naungan {foundation.name} (Formal,
-                  Non Formal, Extrakurikuler, maupun Organisasi), atau mengosongkan kategori yang
-                  tidak diikuti.
-                </p>
-              </div>
-
-              {/* Global PPDB Activation Status & Popup Trigger Card */}
-              <div
-                className={`border rounded-xl p-5 space-y-4 ${
-                  hasAnyOpenPpdb
-                    ? 'bg-emerald-50/70 border-emerald-200'
-                    : 'bg-amber-50/80 border-amber-200'
-                }`}
-              >
-                <div className="flex items-start gap-3">
-                  {hasAnyOpenPpdb ? (
-                    <ClipboardCheck className="w-5 h-5 text-emerald-800 shrink-0 mt-0.5" />
-                  ) : (
-                    <Lock className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
-                  )}
-                  <div>
-                    <p
-                      className={`text-sm font-semibold ${
-                        hasAnyOpenPpdb ? 'text-emerald-950' : 'text-amber-950'
-                      }`}
-                    >
-                      {hasAnyOpenPpdb
-                        ? `PPDB Aktif (${openPpdbUnits.length} Lembaga Membuka Pendaftaran)`
-                        : 'PPDB Saat Ini Belum Dibuka'}
-                    </p>
-                    <p
-                      className={`text-xs mt-1 leading-relaxed ${
-                        hasAnyOpenPpdb ? 'text-emerald-900' : 'text-amber-900'
-                      }`}
-                    >
-                      {hasAnyOpenPpdb
-                        ? 'Klik tombol di bawah untuk membuka formulir pendaftaran popup. Anda dapat mencentang kombinasi lembaga Formal, Non Formal, Ekstrakurikuler, maupun Organisasi.'
-                        : 'Belum ada unit lembaga yang mengaktifkan PPDB. Anda tetap dapat membuka formulir pendaftaran untuk melihat daftar unit, namun tombol Daftar akan aktif setelah ada unit yang membuka PPDB.'}
-                    </p>
-                  </div>
-                </div>
-
-                {hasAnyOpenPpdb && (
-                  <div className="pt-3 border-t border-emerald-200/80 space-y-2">
-                    <p className="text-[11px] uppercase tracking-wider font-medium text-emerald-900">
-                      Lembaga yang Membuka PPDB (Klik untuk Lihat Info Panitia)
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {openPpdbUnits.map((item) => {
-                        const unitObj = unitMap.get(item.unitId);
-                        if (!unitObj) return null;
-                        const active = previewPpdbUnitId === unitObj.id;
-                        return (
-                          <button
-                            key={unitObj.id}
-                            type="button"
-                            onClick={() => setPreviewPpdbUnitId(unitObj.id)}
-                            className={`px-2.5 py-1 text-xs rounded-lg border transition-colors text-left ${
-                              active
-                                ? 'bg-emerald-800 text-white border-emerald-800 font-medium'
-                                : 'bg-white text-emerald-950 border-emerald-200 hover:bg-emerald-100/60'
-                            }`}
-                          >
-                            {unitObj.name} · {unitObj.category}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="pt-2 flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => openPpdbPopup(previewPpdbUnitId)}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-                  >
-                    <ClipboardCheck className="w-4 h-4" />
-                    <span>Buka Formulir Pendaftaran (PPDB)</span>
-                  </button>
-                  <span className="text-xs text-slate-600">
-                    {hasAnyOpenPpdb
-                      ? 'Tombol Daftar di dalam formulir sudah aktif.'
-                      : 'Tombol Daftar nonaktif hingga ada unit membuka PPDB.'}
-                  </span>
-                </div>
-              </div>
-
-              {ppdbReceipt && (
-                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex flex-wrap items-start justify-between gap-3 text-sm text-emerald-950">
                   <div className="flex items-start gap-3">
-                    <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-800" />
-                    <div className="space-y-1">
-                      <p className="font-semibold">Bukti Pendaftaran PPDB Terkirim</p>
-                      <p className="text-xs text-emerald-900">
-                        Nomor Pendaftaran:{' '}
-                        <span className="font-mono font-semibold">
-                          {ppdbReceipt.registrationNumber}
-                        </span>
-                      </p>
-                      <p className="text-xs text-emerald-900">
-                        Lembaga Pilihan:{' '}
-                        <span className="font-medium">{ppdbReceipt.unitNames.join(', ')}</span>
-                      </p>
-                      <p className="text-xs text-emerald-800">
-                        Status saat ini: <span className="font-medium">{ppdbReceipt.status}</span>.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPrintSlip(ppdbReceipt.slip)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors shrink-0"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>Cetak Bukti Pendaftaran</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Right Column: Selected Unit PPDB Info, Multi-Category Guide & Panitia PPDB */}
-            <div className="lg:col-span-6 space-y-5">
-              {previewPpdbUnit && previewPpdbConfig && (
-                <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    {hasAnyOpenPpdb ? (
+                      <ClipboardCheck className="w-5 h-5 text-emerald-800 shrink-0 mt-0.5" />
+                    ) : (
+                      <Lock className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+                    )}
                     <div>
-                      <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium">
-                        Informasi Lembaga &amp; Panitia PPDB
-                      </p>
-                      <h3 className="text-base font-semibold text-slate-900 mt-0.5">
-                        {previewPpdbUnit.name}
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Kategori: {previewPpdbUnit.category}
-                        {previewPpdbUnit.unitType ? ` · ${previewPpdbUnit.unitType}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {units.length > 1 && (
-                        <select
-                          aria-label="Pilih unit untuk melihat info panitia PPDB"
-                          value={previewPpdbUnitId}
-                          onChange={(e) => setPreviewPpdbUnitId(e.target.value)}
-                          className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
-                        >
-                          {units.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.name}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                      <span
-                        className={`text-xs font-medium shrink-0 ${
-                          previewPpdbConfig.isOpen ? 'text-emerald-800' : 'text-slate-500'
+                      <p
+                        className={`text-sm font-semibold ${
+                          hasAnyOpenPpdb ? 'text-emerald-950' : 'text-amber-950'
                         }`}
                       >
-                        {previewPpdbConfig.isOpen ? 'PPDB Dibuka' : 'PPDB Ditutup'}
-                      </span>
+                        {hasAnyOpenPpdb
+                          ? `PPDB Aktif (${openPpdbUnits.length} Lembaga Membuka Pendaftaran)`
+                          : 'PPDB Saat Ini Belum Dibuka'}
+                      </p>
+                      <p
+                        className={`text-xs mt-1 leading-relaxed ${
+                          hasAnyOpenPpdb ? 'text-emerald-900' : 'text-amber-900'
+                        }`}
+                      >
+                        {hasAnyOpenPpdb
+                          ? 'Klik tombol di bawah untuk membuka formulir pendaftaran popup. Anda dapat mencentang kombinasi lembaga Formal, Non Formal, Ekstrakurikuler, maupun Organisasi.'
+                          : 'Belum ada unit lembaga yang mengaktifkan PPDB. Anda tetap dapat membuka formulir pendaftaran untuk melihat daftar unit, namun tombol Daftar akan aktif setelah ada unit yang membuka PPDB.'}
+                      </p>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-200 text-xs">
-                    <div>
-                      <span className="text-slate-500 block">Tahun Ajaran</span>
-                      <span className="font-medium text-slate-900 mt-0.5 block">
-                        {previewPpdbConfig.academicYearLabel || '2026/2027'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Kuota Penerimaan</span>
-                      <span className="font-medium text-slate-900 mt-0.5 block tabular-nums">
-                        {formatNumberID(previewPpdbConfig.quota)} Siswa/Santri
-                      </span>
-                    </div>
-                    <div className="col-span-2">
-                      <span className="text-slate-500 flex items-center gap-1.5">
-                        <CalendarDays className="w-3.5 h-3.5 text-emerald-800" />
-                        Gelombang / Jadwal
-                      </span>
-                      <span className="font-medium text-slate-900 mt-0.5 block">
-                        {previewPpdbConfig.periodLabel || 'Menunggu pengumuman unit'}
-                      </span>
-                    </div>
-                  </div>
-
-                  {previewPpdbConfig.requirementsNote && (
-                    <p className="text-xs text-slate-600 leading-relaxed pt-3 border-t border-slate-200">
-                      {previewPpdbConfig.requirementsNote}
-                    </p>
-                  )}
-
-                  <div className="pt-3 border-t border-slate-200">
-                    <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium flex items-center gap-1.5 mb-2">
-                      <Users className="w-3.5 h-3.5 text-emerald-800" />
-                      Panitia PPDB Unit ({previewPpdbConfig.committee.length})
-                    </p>
-                    {previewPpdbConfig.committee.length > 0 ? (
-                      <div className="divide-y divide-slate-200">
-                        {previewPpdbConfig.committee.map((member) => {
-                          const roleText =
-                            member.ppdbRoles && member.ppdbRoles.length > 0
-                              ? member.ppdbRoles.join(' · ')
-                              : member.ppdbRole || 'Panitia PPDB';
+                  {hasAnyOpenPpdb && (
+                    <div className="pt-3 border-t border-emerald-200/80 space-y-2">
+                      <p className="text-[11px] uppercase tracking-wider font-medium text-emerald-900">
+                        Lembaga yang Membuka PPDB (Klik untuk Lihat Info Panitia)
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {openPpdbUnits.map((item) => {
+                          const unitObj = unitMap.get(item.unitId);
+                          if (!unitObj) return null;
+                          const active = previewPpdbUnitId === unitObj.id;
                           return (
-                            <div
-                              key={member.id}
-                              className="py-2 first:pt-0 last:pb-0 flex items-start justify-between gap-3 text-xs"
+                            <button
+                              key={unitObj.id}
+                              type="button"
+                              onClick={() => setPreviewPpdbUnitId(unitObj.id)}
+                              className={`px-2.5 py-1 text-xs rounded-lg border transition-colors text-left ${
+                                active
+                                  ? 'bg-emerald-800 text-white border-emerald-800 font-medium'
+                                  : 'bg-white text-emerald-950 border-emerald-200 hover:bg-emerald-100/60'
+                              }`}
                             >
-                              <div className="min-w-0">
-                                <p className="font-medium text-slate-900 truncate">
-                                  {member.fullName}
-                                </p>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  {member.roleLabel}
-                                </p>
-                              </div>
-                              <span className="shrink-0 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-medium text-right">
-                                {roleText}
-                              </span>
-                            </div>
+                              {unitObj.name} · {unitObj.category}
+                            </button>
                           );
                         })}
                       </div>
-                    ) : (
-                      <p className="text-xs text-slate-500">
-                        Panitia PPDB belum ditetapkan oleh Pengurus Unit.
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openPpdbPopup(previewPpdbUnitId)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+                    >
+                      <ClipboardCheck className="w-4 h-4" />
+                      <span>Buka Formulir Pendaftaran (PPDB)</span>
+                    </button>
+                    <span className="text-xs text-slate-600">
+                      {hasAnyOpenPpdb
+                        ? 'Tombol Daftar di dalam formulir sudah aktif.'
+                        : 'Tombol Daftar nonaktif hingga ada unit membuka PPDB.'}
+                    </span>
+                  </div>
+                </div>
+
+                {ppdbReceipt && (
+                  <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex flex-wrap items-start justify-between gap-3 text-sm text-emerald-950">
+                    <div className="flex items-start gap-3">
+                      <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-800" />
+                      <div className="space-y-1">
+                        <p className="font-semibold">Bukti Pendaftaran PPDB Terkirim</p>
+                        <p className="text-xs text-emerald-900">
+                          Nomor Pendaftaran:{' '}
+                          <span className="font-mono font-semibold">
+                            {ppdbReceipt.registrationNumber}
+                          </span>
+                        </p>
+                        <p className="text-xs text-emerald-900">
+                          Lembaga Pilihan:{' '}
+                          <span className="font-medium">{ppdbReceipt.unitNames.join(', ')}</span>
+                        </p>
+                        <p className="text-xs text-emerald-800">
+                          Status saat ini: <span className="font-medium">{ppdbReceipt.status}</span>.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={savingDirectPdf}
+                        onClick={() => void handleSaveReceiptPdfDirect(ppdbReceipt.slip)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{savingDirectPdf ? 'Menyimpan...' : 'Simpan PDF'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrintSlip(ppdbReceipt.slip)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-100 transition-colors"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Pratinjau &amp; Cetak</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column: Selected Unit PPDB Info, Multi-Category Guide & Panitia PPDB */}
+              <div className="lg:col-span-6 space-y-5">
+                {previewPpdbUnit && previewPpdbConfig && (
+                  <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium">
+                          Informasi Lembaga &amp; Jadwal PPDB
+                        </p>
+                        <h3 className="text-base font-semibold text-slate-900 mt-0.5">
+                          {previewPpdbUnit.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Kategori: {previewPpdbUnit.category}
+                          {previewPpdbUnit.unitType ? ` · ${previewPpdbUnit.unitType}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {units.length > 1 && (
+                          <select
+                            aria-label="Pilih unit untuk melihat info panitia PPDB"
+                            value={previewPpdbUnitId}
+                            onChange={(e) => setPreviewPpdbUnitId(e.target.value)}
+                            className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
+                          >
+                            {units.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <span
+                          className={`text-xs font-medium shrink-0 ${
+                            previewPpdbConfig.isOpen ? 'text-emerald-800' : 'text-slate-500'
+                          }`}
+                        >
+                          {previewPpdbConfig.isOpen ? 'PPDB Dibuka' : 'PPDB Ditutup'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-200 text-xs">
+                      <div>
+                        <span className="text-slate-500 block">Tahun Ajaran</span>
+                        <span className="font-medium text-slate-900 mt-0.5 block">
+                          {previewPpdbConfig.academicYearLabel || '2026/2027'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Kuota Penerimaan</span>
+                        <span className="font-medium text-slate-900 mt-0.5 block tabular-nums">
+                          {formatNumberID(previewPpdbConfig.quota)} Siswa/Santri
+                        </span>
+                      </div>
+                      <div className="col-span-2">
+                        <span className="text-slate-500 flex items-center gap-1.5">
+                          <CalendarDays className="w-3.5 h-3.5 text-emerald-800" />
+                          Gelombang / Jadwal
+                        </span>
+                        <span className="font-medium text-slate-900 mt-0.5 block">
+                          {previewPpdbConfig.periodLabel || 'Menunggu pengumuman unit'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {previewPpdbConfig.requirementsNote && (
+                      <p className="text-xs text-slate-600 leading-relaxed pt-3 border-t border-slate-200">
+                        {previewPpdbConfig.requirementsNote}
                       </p>
                     )}
-                  </div>
-                </div>
-              )}
 
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
-                <p className="text-xs font-semibold text-slate-900">
-                  Pendaftaran Lintas Program untuk Satu Siswa / Santri
-                </p>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Satu calon siswa dapat memilih beberapa lembaga secara bersamaan maupun
-                  melewatkan kategori tertentu, misalnya bersekolah Formal di SMP/MTs sekaligus
-                  mengikuti pendidikan Non Formal (TPQ/Madin Ula), kegiatan Ekstrakurikuler, dan
-                  Organisasi santri.
-                </p>
+                    {webCfg.showPpdbCommittee && (
+                      <div className="pt-3 border-t border-slate-200">
+                        <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium flex items-center gap-1.5 mb-2">
+                          <Users className="w-3.5 h-3.5 text-emerald-800" />
+                          Panitia PPDB Unit ({previewPpdbConfig.committee.length})
+                        </p>
+                        {previewPpdbConfig.committee.length > 0 ? (
+                          <div className="divide-y divide-slate-200">
+                            {previewPpdbConfig.committee.map((member) => {
+                              const roleText =
+                                member.ppdbRoles && member.ppdbRoles.length > 0
+                                  ? member.ppdbRoles.join(' · ')
+                                  : member.ppdbRole || 'Panitia PPDB';
+                              return (
+                                <div
+                                  key={member.id}
+                                  className="py-2 first:pt-0 last:pb-0 flex items-start justify-between gap-3 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-slate-900 truncate">
+                                      {member.fullName}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 truncate">
+                                      {member.roleLabel}
+                                    </p>
+                                  </div>
+                                  <span className="shrink-0 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-medium text-right">
+                                    {roleText}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500">
+                            Panitia PPDB belum ditetapkan oleh Pengurus Unit.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
+                  <p className="text-xs font-semibold text-slate-900">
+                    Pendaftaran Lintas Program untuk Satu Siswa / Santri
+                  </p>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Satu calon siswa dapat memilih beberapa lembaga secara bersamaan maupun
+                    melewatkan kategori tertentu, misalnya bersekolah Formal di SMP/MTs sekaligus
+                    mengikuti pendidikan Non Formal (TPQ/Madin Ula), kegiatan Ekstrakurikuler, dan
+                    Organisasi santri.
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* Section 6: Form Hubungi Yayasan / Unit & Dewan Pengurus */}
-        <section id="kontak" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-14">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <div className="lg:col-span-5 space-y-6">
-              <div>
-                <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
-                  Kolaborasi & Layanan Publik
-                </p>
-                <h2
-                  className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
-                  style={{ fontFamily: 'var(--font-display)' }}
-                >
-                  Hubungi Sekretariat atau Unit Kerja
-                </h2>
-                <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
-                  Sampaikan pertanyaan pendaftaran satuan pendidikan formal, kursus non formal,
-                  pembinaan ekstrakurikuler, maupun kemitraan organisasi langsung kepada unit terkait.
-                </p>
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-sm">
-                <div className="flex items-start gap-3 text-slate-700">
-                  <MapPin className="w-4 h-4 text-emerald-800 shrink-0 mt-0.5" />
-                  <span>{foundation.headquarters}</span>
+        {webCfg.showContactSection && (
+          <section id="kontak" className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-14">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              <div className={`${webCfg.showContactForm ? 'lg:col-span-5' : 'lg:col-span-12'} space-y-6`}>
+                <div>
+                  <p className="text-xs uppercase tracking-widest text-slate-500 font-medium">
+                    Kolaborasi &amp; Layanan Publik
+                  </p>
+                  <h2
+                    className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    Hubungi Sekretariat atau Unit Kerja
+                  </h2>
+                  <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">
+                    Sampaikan pertanyaan pendaftaran satuan pendidikan formal, kursus non formal,
+                    pembinaan ekstrakurikuler, maupun kemitraan organisasi langsung kepada unit terkait.
+                  </p>
                 </div>
-                <div className="flex items-center gap-3 text-slate-700">
-                  <Mail className="w-4 h-4 text-emerald-800 shrink-0" />
-                  <span>{foundation.email}</span>
-                </div>
-                <div className="flex items-center gap-3 text-slate-700">
-                  <Phone className="w-4 h-4 text-emerald-800 shrink-0" />
-                  <span className="font-mono">{foundation.phone}</span>
-                </div>
-              </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <p className="text-xs uppercase tracking-widest text-slate-500 font-medium mb-3">
-                  Dewan Pengurus Pusat
-                </p>
-                <div className="divide-y divide-slate-200">
-                  {centralBoard.map((m) => (
-                    <div key={m.id} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-slate-900">{m.fullName}</span>
-                      <span className="text-slate-500">{m.role}</span>
-                    </div>
-                  ))}
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-sm">
+                  <div className="flex items-start gap-3 text-slate-700">
+                    <MapPin className="w-4 h-4 text-emerald-800 shrink-0 mt-0.5" />
+                    <span>{foundation.headquarters}</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-slate-700">
+                    <Mail className="w-4 h-4 text-emerald-800 shrink-0" />
+                    <span>{foundation.email}</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-slate-700">
+                    <Phone className="w-4 h-4 text-emerald-800 shrink-0" />
+                    <span className="font-mono">{foundation.phone}</span>
+                  </div>
                 </div>
-              </div>
-            </div>
 
-            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
-              <h3 className="text-lg font-semibold text-slate-900">Kirim Pesan atau Pertanyaan</h3>
-              <p className="text-xs text-slate-500 mt-1 mb-5">
-                Pesan Anda diteruskan langsung ke dasbor Pengurus Yayasan dan Pengurus Unit tujuan.
-              </p>
-
-              {submitSuccess && (
-                <div className="mb-5 p-4 bg-emerald-50 border border-emerald-200 rounded-lg flex items-start gap-3 text-sm text-emerald-900">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-800" />
-                  <div>
-                    <p className="font-medium">Pesan berhasil dikirim.</p>
-                    <p className="text-xs text-emerald-800 mt-0.5">
-                      Tim sekretariat atau pengurus unit tujuan akan menindaklanjuti melalui kontak Anda.
+                {webCfg.showCentralBoard && (
+                  <div className="bg-white border border-slate-200 rounded-xl p-5">
+                    <p className="text-xs uppercase tracking-widest text-slate-500 font-medium mb-3">
+                      Dewan Pengurus Pusat
                     </p>
+                    <div className="divide-y divide-slate-200">
+                      {centralBoard.map((m) => (
+                        <div key={m.id} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs">
+                          <span className="font-medium text-slate-900">{m.fullName}</span>
+                          <span className="text-slate-500">{m.role}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
+                )}
+              </div>
+
+              {webCfg.showContactForm && (
+                <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
+                  <h3 className="text-lg font-semibold text-slate-900">Kirim Pesan atau Pertanyaan</h3>
+                  <p className="text-xs text-slate-500 mt-1 mb-5">
+                    Pesan Anda diteruskan langsung ke dasbor Pengurus Yayasan dan Pengurus Unit tujuan.
+                  </p>
+
+                  {submitSuccess && (
+                    <div className="mb-5 p-4 bg-emerald-50 border border-emerald-200 rounded-lg flex items-start gap-3 text-sm text-emerald-900">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-800" />
+                      <div>
+                        <p className="font-medium">Pesan berhasil dikirim.</p>
+                        <p className="text-xs text-emerald-800 mt-0.5">
+                          Tim sekretariat atau pengurus unit tujuan akan menindaklanjuti melalui kontak Anda.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {submitError && (
+                    <div className="mb-5 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+                      {submitError}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleInquirySubmit} className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                          Nama Lengkap
+                        </label>
+                        <input
+                          type="text"
+                          value={senderName}
+                          onChange={(e) => setSenderName(e.target.value)}
+                          placeholder="Nama Anda atau Instansi"
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                          Email atau No. WhatsApp
+                        </label>
+                        <input
+                          type="text"
+                          value={senderContact}
+                          onChange={(e) => setSenderContact(e.target.value)}
+                          placeholder="email@contoh.id / 0812..."
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Unit Tujuan
+                      </label>
+                      <select
+                        value={targetUnitId}
+                        onChange={(e) => setTargetUnitId(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                      >
+                        <option value="YAYASAN">Sekretariat Pusat — {foundation.name}</option>
+                        {visibleDirectoryUnits.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name} ({u.category})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Isi Pesan / Keperluan
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={message}
+                        onChange={(e) => setMessage(e.target.value)}
+                        placeholder="Tuliskan keperluan Anda secara singkat dan jelas..."
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+                        required
+                      />
+                    </div>
+
+                    <div className="pt-2">
+                      <button
+                        type="submit"
+                        disabled={submitting}
+                        className="px-5 py-2.5 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+                      >
+                        {submitting ? 'Mengirim Pesan...' : 'Kirim Pesan ke Yayasan'}
+                      </button>
+                    </div>
+                  </form>
                 </div>
               )}
-
-              {submitError && (
-                <div className="mb-5 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
-                  {submitError}
-                </div>
-              )}
-
-              <form onSubmit={handleInquirySubmit} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Nama Lengkap
-                    </label>
-                    <input
-                      type="text"
-                      value={senderName}
-                      onChange={(e) => setSenderName(e.target.value)}
-                      placeholder="Nama Anda atau Instansi"
-                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Email atau No. WhatsApp
-                    </label>
-                    <input
-                      type="text"
-                      value={senderContact}
-                      onChange={(e) => setSenderContact(e.target.value)}
-                      placeholder="email@contoh.id / 0812..."
-                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Unit Tujuan
-                  </label>
-                  <select
-                    value={targetUnitId}
-                    onChange={(e) => setTargetUnitId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
-                  >
-                    <option value="YAYASAN">Sekretariat Pusat — {foundation.name}</option>
-                    {units.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name} ({u.category})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Isi Pesan / Keperluan
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Tuliskan keperluan Anda secara singkat dan jelas..."
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
-                    required
-                  />
-                </div>
-
-                <div className="pt-2">
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="px-5 py-2.5 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
-                  >
-                    {submitting ? 'Mengirim Pesan...' : 'Kirim Pesan ke Yayasan'}
-                  </button>
-                </div>
-              </form>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
       </main>
 
       {/* Quiet Institutional Footer */}
@@ -1522,19 +1713,25 @@ export function WebsiteLandingView({
             </div>
           </div>
           <div className="flex items-center gap-6">
-            <a href="#unit-kerja" className="hover:text-slate-900">
-              Unit Kerja
-            </a>
-            <a href="#program" className="hover:text-slate-900">
-              Program
-            </a>
-            <button
-              type="button"
-              onClick={currentUser ? onOpenDashboard : onOpenLogin}
-              className="font-medium text-emerald-900 hover:text-emerald-950"
-            >
-              {currentUser ? 'Masuk Dasbor' : 'Login Pengurus'}
-            </button>
+            {webCfg.showUnitsSection && (
+              <a href="#unit-kerja" className="hover:text-slate-900">
+                Unit Kerja
+              </a>
+            )}
+            {webCfg.showProgramsSection && (
+              <a href="#program" className="hover:text-slate-900">
+                Program
+              </a>
+            )}
+            {(currentUser || webCfg.showLoginButton) && (
+              <button
+                type="button"
+                onClick={currentUser ? onOpenDashboard : onOpenLogin}
+                className="font-medium text-emerald-900 hover:text-emerald-950"
+              >
+                {currentUser ? 'Masuk Dasbor' : 'Login Pengurus'}
+              </button>
+            )}
           </div>
         </div>
       </footer>
@@ -1647,16 +1844,18 @@ export function WebsiteLandingView({
 
             <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-4">
-                <a
-                  href="#kontak"
-                  onClick={() => {
-                    setTargetUnitId(activeUnitDetail.id);
-                    setActiveUnitDetail(null);
-                  }}
-                  className="text-xs font-medium text-emerald-800 hover:underline"
-                >
-                  Hubungi Unit Ini →
-                </a>
+                {webCfg.showContactSection && webCfg.showContactForm && (
+                  <a
+                    href="#kontak"
+                    onClick={() => {
+                      setTargetUnitId(activeUnitDetail.id);
+                      setActiveUnitDetail(null);
+                    }}
+                    className="text-xs font-medium text-emerald-800 hover:underline"
+                  >
+                    Hubungi Unit Ini →
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1688,11 +1887,6 @@ export function WebsiteLandingView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="ppdb-modal-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setPpdbModalOpen(false);
-            }
-          }}
         >
           <div className="w-full max-w-3xl bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xl max-h-[92vh] flex flex-col">
             {/* Modal Header */}
@@ -1773,7 +1967,7 @@ export function WebsiteLandingView({
             </div>
 
             {/* Modal Body */}
-            <div className="p-6 overflow-y-auto space-y-5 flex-1">
+            <div ref={ppdbModalBodyRef} className="p-6 overflow-y-auto space-y-5 flex-1">
               {!hasAnyOpenPpdb && (
                 <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-3 text-xs text-amber-950">
                   <Lock className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
@@ -1806,19 +2000,28 @@ export function WebsiteLandingView({
                       </p>
                       <p className="text-xs text-emerald-800">
                         Status saat ini: <span className="font-medium">{ppdbReceipt.status}</span>.
-                        Cetak bukti pendaftaran di samping untuk verifikasi Bendahara &amp; Tim
+                        Simpan PDF atau cetak bukti pendaftaran untuk verifikasi Bendahara &amp; Tim
                         Verifikasi PPDB unit.
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={savingDirectPdf}
+                      onClick={() => void handleSaveReceiptPdfDirect(ppdbReceipt.slip)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{savingDirectPdf ? 'Menyimpan...' : 'Simpan PDF'}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setPrintSlip(ppdbReceipt.slip)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-100 transition-colors"
                     >
                       <Printer className="w-3.5 h-3.5" />
-                      <span>Cetak Bukti Pendaftaran</span>
+                      <span>Pratinjau &amp; Cetak</span>
                     </button>
                     <button
                       type="button"
@@ -2170,14 +2373,36 @@ export function WebsiteLandingView({
                       </p>
                     </div>
 
+                    {ppdbError && (
+                      <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+                        {ppdbError}
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {PPDB_DOC_SLOTS.map((slot) => {
                         const uploaded = uploadedDocs[slot.docType];
+                        const isImage = Boolean(uploaded?.mimeType.startsWith('image/'));
                         return (
                           <div
                             key={slot.docType}
-                            className="border border-slate-200 rounded-xl p-3.5 bg-white space-y-2"
+                            className="border border-slate-200 rounded-xl p-3.5 bg-white space-y-2.5"
                           >
+                            <input
+                              ref={(el) => {
+                                fileInputRefs.current[slot.docType] = el;
+                              }}
+                              type="file"
+                              accept=".pdf,application/pdf,image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                              className="sr-only"
+                              tabIndex={-1}
+                              aria-label={`Unggah berkas ${slot.docType}`}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0] || null;
+                                handleSelectPpdbFile(slot.docType, f, e.currentTarget);
+                              }}
+                            />
+
                             <div className="flex items-start justify-between gap-2">
                               <div>
                                 <p className="text-xs font-semibold text-slate-900">
@@ -2188,7 +2413,13 @@ export function WebsiteLandingView({
                               {uploaded && (
                                 <button
                                   type="button"
-                                  onClick={() => handleSelectPpdbFile(slot.docType, null)}
+                                  onClick={() =>
+                                    handleSelectPpdbFile(
+                                      slot.docType,
+                                      null,
+                                      fileInputRefs.current[slot.docType]
+                                    )
+                                  }
                                   className="text-[11px] text-rose-700 hover:underline shrink-0"
                                 >
                                   Hapus
@@ -2197,30 +2428,66 @@ export function WebsiteLandingView({
                             </div>
 
                             {uploaded ? (
-                              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-950">
-                                <FileText className="w-4 h-4 text-emerald-800 shrink-0" />
-                                <div className="min-w-0 flex-1">
-                                  <p className="font-medium truncate">{uploaded.fileName}</p>
-                                  <p className="text-[11px] text-emerald-800 tabular-nums">
-                                    {Math.max(1, Math.round(uploaded.sizeBytes / 1024))} KB
-                                  </p>
+                              <div className="space-y-2">
+                                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2.5 text-xs text-emerald-950">
+                                  {isImage ? (
+                                    <img
+                                      src={`data:${uploaded.mimeType};base64,${uploaded.dataBase64}`}
+                                      alt={uploaded.fileName}
+                                      className="w-9 h-9 rounded object-cover border border-emerald-200 bg-white shrink-0"
+                                    />
+                                  ) : (
+                                    <FileText className="w-5 h-5 text-emerald-800 shrink-0" />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-medium truncate">{uploaded.fileName}</p>
+                                    <p className="text-[11px] text-emerald-800 tabular-nums">
+                                      {Math.max(1, Math.round(uploaded.sizeBytes / 1024))} KB
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewUploadedDoc(uploaded)}
+                                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-50 transition-colors"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>Pratinjau</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      pickingFileRef.current = true;
+                                      const input = fileInputRefs.current[slot.docType];
+                                      if (input) {
+                                        input.value = '';
+                                        input.click();
+                                      }
+                                    }}
+                                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-stone-50 border border-slate-300 rounded-lg hover:bg-stone-100 transition-colors"
+                                  >
+                                    <Upload className="w-3.5 h-3.5" />
+                                    <span>Ganti File</span>
+                                  </button>
                                 </div>
                               </div>
                             ) : (
-                              <label className="flex items-center justify-center gap-2 px-3 py-2.5 border border-dashed border-slate-300 rounded-lg text-xs font-medium text-slate-700 hover:bg-stone-50 cursor-pointer transition-colors">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  pickingFileRef.current = true;
+                                  const input = fileInputRefs.current[slot.docType];
+                                  if (input) {
+                                    input.value = '';
+                                    input.click();
+                                  }
+                                }}
+                                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 border border-dashed border-slate-300 rounded-lg text-xs font-medium text-slate-700 hover:bg-stone-50 cursor-pointer transition-colors"
+                              >
                                 <Upload className="w-3.5 h-3.5 text-emerald-800" />
                                 <span>Pilih File</span>
-                                <input
-                                  type="file"
-                                  accept=".pdf,.jpg,.jpeg,.png,.webp"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const f = e.target.files?.[0] || null;
-                                    handleSelectPpdbFile(slot.docType, f);
-                                    e.target.value = '';
-                                  }}
-                                />
-                              </label>
+                              </button>
                             )}
                           </div>
                         );
@@ -2338,6 +2605,50 @@ export function WebsiteLandingView({
         </div>
       )}
     </div>
+
+    {previewUploadedDoc && (
+      <div
+        className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Pratinjau ${previewUploadedDoc.docType}`}
+      >
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4 bg-[#fbf9f4]">
+            <div className="min-w-0">
+              <p className="text-[11px] uppercase tracking-wider font-semibold text-emerald-800">
+                {previewUploadedDoc.docType}
+              </p>
+              <h3 className="text-sm font-semibold text-slate-900 truncate">
+                {previewUploadedDoc.fileName}
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPreviewUploadedDoc(null)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Tutup Pratinjau</span>
+            </button>
+          </div>
+          <div className="p-4 bg-stone-100 flex-1 overflow-auto flex items-center justify-center">
+            {previewUploadedDoc.mimeType.startsWith('image/') ? (
+              <img
+                src={`data:${previewUploadedDoc.mimeType};base64,${previewUploadedDoc.dataBase64}`}
+                alt={previewUploadedDoc.fileName}
+                className="max-h-[70vh] w-auto object-contain rounded-lg border border-slate-200 bg-white shadow-xs"
+              />
+            ) : (
+              <PdfBlobViewer
+                dataBase64={previewUploadedDoc.dataBase64}
+                fileName={previewUploadedDoc.fileName}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    )}
 
     {printSlip && (
       <>

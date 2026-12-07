@@ -21,6 +21,7 @@ interface UnitWorkspaceViewProps {
   members: UnitMember[];
   teachers: TeacherRecord[];
   isYayasanAdmin: boolean;
+  readOnly?: boolean;
   backLabel?: string;
   showBackButton?: boolean;
   canDeleteUnit?: boolean;
@@ -50,6 +51,7 @@ export function UnitWorkspaceView({
   members,
   teachers,
   isYayasanAdmin,
+  readOnly = false,
   backLabel = 'Kembali ke Ikhtisar Yayasan',
   showBackButton = true,
   canDeleteUnit = true,
@@ -97,26 +99,28 @@ export function UnitWorkspaceView({
           <div />
         )}
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onEditUnit}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-            <span>Ubah Profil Unit</span>
-          </button>
-          {canDeleteUnit && (
+        {!readOnly && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onDeleteUnit}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 transition-colors whitespace-nowrap"
+              onClick={onEditUnit}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Hapus Unit</span>
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Ubah Profil Unit</span>
             </button>
-          )}
-        </div>
+            {canDeleteUnit && (
+              <button
+                type="button"
+                onClick={onDeleteUnit}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Hapus Unit</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Unit Header Banner */}
@@ -241,17 +245,19 @@ export function UnitWorkspaceView({
           >
             Data Guru &amp; Jabatan ({teachers.length})
           </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('finance')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              subTab === 'finance'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Kas &amp; Transaksi ({transactions.length})
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setSubTab('finance')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                subTab === 'finance'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Kas &amp; Transaksi ({transactions.length})
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSubTab('members')}
@@ -265,7 +271,7 @@ export function UnitWorkspaceView({
           </button>
         </div>
 
-        {subTab === 'programs' && (
+        {!readOnly && subTab === 'programs' && (
           <button
             type="button"
             onClick={onAddProgram}
@@ -275,7 +281,7 @@ export function UnitWorkspaceView({
             <span>Tambah Program Unit</span>
           </button>
         )}
-        {subTab === 'teachers' && (
+        {!readOnly && subTab === 'teachers' && (
           <button
             type="button"
             onClick={onAddTeacher}
@@ -285,7 +291,7 @@ export function UnitWorkspaceView({
             <span>Tambah Guru Unit</span>
           </button>
         )}
-        {subTab === 'finance' && (
+        {!readOnly && subTab === 'finance' && (
           <button
             type="button"
             onClick={onAddTransaction}
@@ -295,7 +301,7 @@ export function UnitWorkspaceView({
             <span>Catat Transaksi Unit</span>
           </button>
         )}
-        {(subTab === 'members' || subTab === 'structure') && (
+        {!readOnly && (subTab === 'members' || subTab === 'structure') && (
           <button
             type="button"
             onClick={() => onAddMember(isYayasanAdmin ? undefined : 'Koordinator / Bidang')}
@@ -316,13 +322,15 @@ export function UnitWorkspaceView({
               <p className="text-xs text-slate-500 mt-1 mb-4">
                 Mulai tambahkan rencana atau program kerja berjalan untuk {unit.name}.
               </p>
-              <button
-                type="button"
-                onClick={onAddProgram}
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-              >
-                Buat Program Pertama
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={onAddProgram}
+                  className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+                >
+                  Buat Program Pertama
+                </button>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
@@ -359,6 +367,7 @@ export function UnitWorkspaceView({
                         max={100}
                         step={5}
                         value={prog.progress}
+                        disabled={readOnly}
                         aria-label={`Ubah progres ${prog.title}`}
                         onChange={(e) => {
                           const val = Number(e.target.value);
@@ -366,33 +375,37 @@ export function UnitWorkspaceView({
                             val === 100 ? 'Selesai' : val === 0 ? 'Perencanaan' : 'Berjalan';
                           void onUpdateProgram(prog.id, { progress: val, status: nextStatus });
                         }}
-                        className="w-full accent-emerald-800 cursor-pointer"
+                        className="w-full accent-emerald-800 cursor-pointer disabled:cursor-default"
                       />
                     </div>
 
-                    <select
-                      value={prog.status}
-                      aria-label={`Ubah status ${prog.title}`}
-                      onChange={(e) => {
-                        const status = e.target.value as ProgramStatus;
-                        const progress = status === 'Selesai' ? 100 : prog.progress;
-                        void onUpdateProgram(prog.id, { status, progress });
-                      }}
-                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
-                    >
-                      <option value="Perencanaan">Perencanaan</option>
-                      <option value="Berjalan">Berjalan</option>
-                      <option value="Selesai">Selesai</option>
-                    </select>
+                    {!readOnly && (
+                      <>
+                        <select
+                          value={prog.status}
+                          aria-label={`Ubah status ${prog.title}`}
+                          onChange={(e) => {
+                            const status = e.target.value as ProgramStatus;
+                            const progress = status === 'Selesai' ? 100 : prog.progress;
+                            void onUpdateProgram(prog.id, { status, progress });
+                          }}
+                          className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
+                        >
+                          <option value="Perencanaan">Perencanaan</option>
+                          <option value="Berjalan">Berjalan</option>
+                          <option value="Selesai">Selesai</option>
+                        </select>
 
-                    <button
-                      type="button"
-                      onClick={() => onDeleteProgram(prog.id)}
-                      className="p-2 text-slate-400 hover:text-rose-700 rounded-lg transition-colors self-start sm:self-center"
-                      aria-label={`Hapus program ${prog.title}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteProgram(prog.id)}
+                          className="p-2 text-slate-400 hover:text-rose-700 rounded-lg transition-colors self-start sm:self-center"
+                          aria-label={`Hapus program ${prog.title}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               ))}
@@ -401,7 +414,7 @@ export function UnitWorkspaceView({
         </div>
       )}
 
-      {subTab === 'finance' && (
+      {!readOnly && subTab === 'finance' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           {transactions.length === 0 ? (
             <div className="p-10 text-center">
@@ -475,8 +488,8 @@ export function UnitWorkspaceView({
         <UnitStructureChart
           unit={unit}
           members={members}
-          editable
-          canManageLeadership={isYayasanAdmin}
+          editable={!readOnly}
+          canManageLeadership={isYayasanAdmin && !readOnly}
           onAddPosition={(level) => onAddMember(level)}
           onEditMember={(id) => {
             const target = members.find((m) => m.id === id);
@@ -495,13 +508,15 @@ export function UnitWorkspaceView({
                 Tambahkan guru yang mengajar di {unit.name} agar dapat disusun menjadi struktur unit
                 atau diberi jabatan tambahan.
               </p>
-              <button
-                type="button"
-                onClick={onAddTeacher}
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-              >
-                Tambah Guru Pertama
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={onAddTeacher}
+                  className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+                >
+                  Tambah Guru Pertama
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -511,7 +526,7 @@ export function UnitWorkspaceView({
                     <th className="py-3 px-4">Nama Guru &amp; NIP</th>
                     <th className="py-3 px-4">Mata Pelajaran / Bidang</th>
                     <th className="py-3 px-4">Jabatan di Struktur Unit</th>
-                    <th className="py-3 px-4 text-right">Penugasan &amp; Aksi</th>
+                    {!readOnly && <th className="py-3 px-4 text-right">Penugasan &amp; Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
@@ -550,34 +565,36 @@ export function UnitWorkspaceView({
                             </div>
                           )}
                         </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => onAssignTeacherRole(teacher)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>Tambah Jabatan</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onEditTeacher(teacher)}
-                              className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
-                              aria-label={`Ubah guru ${teacher.fullName}`}
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteTeacher(teacher.id)}
-                              className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
-                              aria-label={`Hapus guru ${teacher.fullName}`}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </td>
+                        {!readOnly && (
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onAssignTeacherRole(teacher)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>Tambah Jabatan</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onEditTeacher(teacher)}
+                                className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
+                                aria-label={`Ubah guru ${teacher.fullName}`}
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteTeacher(teacher.id)}
+                                className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
+                                aria-label={`Hapus guru ${teacher.fullName}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -596,13 +613,15 @@ export function UnitWorkspaceView({
               <p className="text-xs text-slate-500 mt-1 mb-4">
                 Tambahkan pengurus, tenaga pendidik, pembina, atau pelaksana yang bertugas di unit ini.
               </p>
-              <button
-                type="button"
-                onClick={() => onAddMember(isYayasanAdmin ? undefined : 'Koordinator / Bidang')}
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-              >
-                Tambah SDM Unit
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => onAddMember(isYayasanAdmin ? undefined : 'Koordinator / Bidang')}
+                  className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+                >
+                  Tambah SDM Unit
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -613,7 +632,7 @@ export function UnitWorkspaceView({
                     <th className="py-3 px-4">Tingkat &amp; Jabatan</th>
                     <th className="py-3 px-4">Kontak</th>
                     <th className="py-3 px-4 text-right">Bergabung</th>
-                    <th className="py-3 px-4 text-right">Aksi</th>
+                    {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
@@ -638,32 +657,34 @@ export function UnitWorkspaceView({
                         <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 tabular-nums">
                           {m.joinedYear}
                         </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          {!isYayasanAdmin && isYayasanLevel ? (
-                            <span className="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-1 rounded">
-                              Ditetapkan Yayasan
-                            </span>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => onEditMember(m)}
-                                className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
-                                aria-label={`Ubah SDM ${m.fullName}`}
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteMember(m.id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
-                                aria-label={`Hapus SDM ${m.fullName}`}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </>
-                          )}
-                        </td>
+                        {!readOnly && (
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {!isYayasanAdmin && isYayasanLevel ? (
+                              <span className="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-1 rounded">
+                                Ditetapkan Yayasan
+                              </span>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onEditMember(m)}
+                                  className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
+                                  aria-label={`Ubah SDM ${m.fullName}`}
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteMember(m.id)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
+                                  aria-label={`Hapus SDM ${m.fullName}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     );
                   })}

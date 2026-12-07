@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Edit3, Plus, Search, Trash2 } from 'lucide-react';
 import type { FoundationUnit, UnitMember } from '../types/foundation';
 
@@ -23,6 +23,17 @@ export function MembersView({
 }: MembersViewProps) {
   const [scopeFilter, setScopeFilter] = useState<string>('ALL');
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (scopeFilter === 'ALL') return;
+    if (scopeFilter === 'YAYASAN' && !isYayasanAdmin) {
+      setScopeFilter('ALL');
+      return;
+    }
+    if (scopeFilter !== 'YAYASAN' && !units.some((u) => u.id === scopeFilter)) {
+      setScopeFilter('ALL');
+    }
+  }, [isYayasanAdmin, units, scopeFilter]);
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
 
