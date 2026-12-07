@@ -10,6 +10,7 @@ import {
   Globe,
   Image as ImageIcon,
   Layers,
+  Mail,
   Plus,
   RotateCcw,
   Save,
@@ -19,9 +20,15 @@ import {
 import { FoundationLogo } from '../components/FoundationLogo';
 import { YayasanStructureChart } from '../components/OrgStructureChart';
 import { ResilientImage } from '../components/ResilientImage';
-import { formatCompactIDR, formatNumberID } from '../lib/format';
+import { api } from '../lib/api';
+import { formatCompactIDR, formatDateID, formatNumberID } from '../lib/format';
 import { DEFAULT_WEBSITE_DISPLAY_CONFIG, resolveWebsiteDisplayConfig } from '../lib/websiteDefaults';
-import type { FoundationDatabase, FoundationInfo, WebsiteDisplayConfig } from '../types/foundation';
+import type {
+  FoundationDatabase,
+  FoundationInfo,
+  PublicInquiry,
+  WebsiteDisplayConfig,
+} from '../types/foundation';
 
 interface PublicPortalViewProps {
   db: FoundationDatabase;
@@ -32,7 +39,7 @@ interface PublicPortalViewProps {
   onOpenWebsite: () => void;
 }
 
-type PortalTab = 'tampilan' | 'profil' | 'pratinjau';
+type PortalTab = 'tampilan' | 'profil' | 'pesan' | 'pratinjau';
 
 type BooleanConfigKey = Exclude<keyof WebsiteDisplayConfig, 'hiddenUnitIds'>;
 
@@ -230,6 +237,31 @@ export function PublicPortalView({
   const logoInputRef = useRef<HTMLInputElement>(null);
   const heroInputRef = useRef<HTMLInputElement>(null);
 
+  const [inquiries, setInquiries] = useState<PublicInquiry[]>([]);
+  const [loadingInquiries, setLoadingInquiries] = useState(false);
+  const [inquiryError, setInquiryError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setLoadingInquiries(true);
+    api
+      .getInquiries()
+      .then((data) => {
+        if (active) setInquiries(data);
+      })
+      .catch((err) => {
+        if (active) {
+          setInquiryError(err instanceof Error ? err.message : 'Gagal memuat pesan masuk website.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingInquiries(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     setWebsiteConfig(resolveWebsiteDisplayConfig(foundation.websiteConfig));
     setName(foundation.name);
@@ -411,12 +443,35 @@ export function PublicPortalView({
   };
 
   const previewUnits = units.filter((u) => !hiddenUnitSet.has(u.id));
+  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
+  const unreadInquiriesCount = inquiries.filter((i) => i.status === 'Baru').length;
   const totalBeneficiaries = units.reduce((acc, u) => acc + u.beneficiariesCount, 0);
   const totalAnnualBudget = units.reduce((acc, u) => acc + u.annualBudget, 0);
   const activeSectionsCount =
     HERO_NAV_TOGGLES.filter((item) => websiteConfig[item.key]).length +
     CONTENT_SECTION_TOGGLES.filter((item) => websiteConfig[item.key]).length;
   const totalToggleCount = HERO_NAV_TOGGLES.length + CONTENT_SECTION_TOGGLES.length;
+
+  const handleToggleInquiry = async (item: PublicInquiry) => {
+    setInquiryError('');
+    const nextStatus = item.status === 'Baru' ? 'Ditindaklanjuti' : 'Baru';
+    try {
+      const updated = await api.updateInquiryStatus(item.id, nextStatus);
+      setInquiries((prev) => prev.map((i) => (i.id === item.id ? updated : i)));
+    } catch (err) {
+      setInquiryError(err instanceof Error ? err.message : 'Gagal memperbarui status pesan.');
+    }
+  };
+
+  const handleDeleteInquiry = async (id: string) => {
+    setInquiryError('');
+    try {
+      await api.deleteInquiry(id);
+      setInquiries((prev) => prev.filter((i) => i.id !== id));
+    } catch (err) {
+      setInquiryError(err instanceof Error ? err.message : 'Gagal menghapus pesan.');
+    }
+  };
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
@@ -504,8 +559,23 @@ export function PublicPortalView({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('pesan')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'pesan'
+                ? 'bg-emerald-800 text-white border-emerald-800'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            <span className="tabular-nums">
+              Pesan Masuk Website ({inquiries.length}
+              {unreadInquiriesCount > 0 ? ` · ${unreadInquiriesCount} Baru` : ''})
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('pratinjau')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border transition-colors ${
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'pratinjau'
                 ? 'bg-emerald-800 text-white border-emerald-800'
                 : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -1077,7 +1147,106 @@ export function PublicPortalView({
         </form>
       )}
 
-      {/* TAB 3: PRATINJAU HALAMAN LEMBAGA */}
+      {/* TAB 3: PESAN MASUK WEBSITE */}
+      {activeTab === 'pesan' && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Mail className="w-4 h-4 text-emerald-800" />
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Pesan Masuk dari Website Publik
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Pertanyaan masyarakat, orang tua calon siswa, dan permohonan kerja sama dari
+                  formulir kontak website depan.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {inquiries.length} Total · {unreadInquiriesCount} Belum Ditindaklanjuti
+            </span>
+          </div>
+
+          {inquiryError && (
+            <div className="mx-6 mt-4 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+              {inquiryError}
+            </div>
+          )}
+
+          {loadingInquiries ? (
+            <div className="p-8 text-center text-xs text-slate-500">Memuat pesan masuk...</div>
+          ) : inquiries.length === 0 ? (
+            <div className="p-10 text-center">
+              <p className="text-sm font-medium text-slate-900">Belum ada pesan masuk</p>
+              <p className="text-xs text-slate-500 mt-1">
+                Pesan yang dikirim pengunjung melalui halaman kontak website akan muncul di sini.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200">
+              {inquiries.map((item) => {
+                const targetUnit =
+                  item.targetUnitId === 'YAYASAN' ? null : unitMap.get(item.targetUnitId);
+                return (
+                  <div
+                    key={item.id}
+                    className="p-5 sm:px-6 flex flex-col md:flex-row md:items-start justify-between gap-4"
+                  >
+                    <div className="space-y-1.5 max-w-2xl">
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <span
+                          className={`font-medium ${
+                            item.status === 'Ditindaklanjuti' ? 'text-emerald-800' : 'text-amber-700'
+                          }`}
+                        >
+                          {item.status}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-slate-600 font-medium">
+                          Tujuan: {targetUnit ? targetUnit.name : 'Sekretariat Pusat Yayasan'}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-slate-500 font-mono tabular-nums">
+                          {formatDateID(item.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-sm font-semibold text-slate-900">
+                        {item.senderName}{' '}
+                        <span className="font-normal text-slate-500">({item.senderContact})</span>
+                      </p>
+                      <p className="text-sm text-slate-700 leading-relaxed">{item.message}</p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleInquiry(item)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-800" />
+                        <span>
+                          {item.status === 'Baru' ? 'Tandai Ditindaklanjuti' : 'Buka Kembali'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteInquiry(item.id)}
+                        className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
+                        aria-label="Hapus pesan"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 4: PRATINJAU HALAMAN LEMBAGA */}
       {activeTab === 'pratinjau' && (
         <div className="space-y-12">
           {/* Editorial Institutional Masthead */}

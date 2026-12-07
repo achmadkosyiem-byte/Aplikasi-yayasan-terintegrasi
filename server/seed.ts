@@ -1963,4 +1963,6 @@ export const initialSeedData: FoundationDatabase = {
       createdAt: '2026-12-01T10:15:00.000Z',
     },
   ],
+  attendanceLogs: [],
+  whatsappUnitConfigs: [],
 };

@@ -241,8 +241,8 @@ export function LoginView({
               {needsInitialClaim
                 ? 'Buat akun Pengurus Yayasan pertama untuk mengelola seluruh yayasan dan unit.'
                 : tabMode === 'activate-teacher'
-                  ? 'Semua guru yayasan yang terdaftar di Data Guru dapat mengaktifkan akun login pertama kali menggunakan Email & NIP.'
-                  : 'Masukkan email dan kata sandi Anda (Pengurus Yayasan, Pengurus Unit, atau Guru Yayasan).'}
+                  ? 'Semua pendidik & tenaga kependidikan yang terdaftar di Data Pendidik & Tendik dapat mengaktifkan akun login pertama kali menggunakan Email & NIP.'
+                  : 'Masukkan email dan kata sandi Anda (Pengurus Yayasan, Pengurus Unit / TU, atau Pendidik).'}
             </p>
 
             {infoNote && (
@@ -350,7 +350,7 @@ export function LoginView({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    NIP / Kode Guru (sesuai Data Guru Yayasan)
+                    NIP / Kode PTK (sesuai Data Pendidik &amp; Tendik)
                   </label>
                   <div className="relative">
                     <BadgeCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />

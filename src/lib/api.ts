@@ -2,6 +2,7 @@ import type {
   AcademicCalendarEvent,
   AcademicYearRecord,
   AppUpdateStatus,
+  AttendanceRecord,
   AuthStatus,
   AuthUser,
   ClassGroupRecord,
@@ -32,6 +33,8 @@ import type {
   UpdateHistoryEntry,
   UserAccountSummary,
   UserRole,
+  WhatsAppRuntimeStatus,
+  WhatsAppUnitConfig,
 } from '../types/foundation';
 
 let inMemoryToken: string | null = null;
@@ -208,8 +211,9 @@ export const api = {
 
   setTeacherPassword(payload: {
     teacherId: string;
-    password: string;
+    password?: string;
     role?: UserRole;
+    unitIds?: string[];
   }): Promise<{ ok: boolean }> {
     return request('/api/auth/teacher-password', {
       method: 'POST',
@@ -351,7 +355,11 @@ export const api = {
   },
 
   createTeacher(
-    payload: Omit<TeacherRecord, 'id'> & { loginPassword?: string }
+    payload: Omit<TeacherRecord, 'id'> & {
+      loginPassword?: string;
+      loginRole?: UserRole;
+      loginUnitIds?: string[];
+    }
   ): Promise<{ teacher: TeacherRecord; db: FoundationDatabase }> {
     return request('/api/teachers', {
       method: 'POST',
@@ -702,5 +710,82 @@ export const api = {
       throw new Error(message);
     }
     return res.blob();
+  },
+
+  scanAttendance(payload: {
+    unitId: string;
+    barcode: string;
+    teacherId?: string;
+    scheduleId?: string;
+    subjectId?: string;
+    subjectName?: string;
+    className?: string;
+    forceResend?: boolean;
+  }): Promise<{
+    ok: boolean;
+    duplicate: boolean;
+    record: AttendanceRecord;
+    db: FoundationDatabase;
+  }> {
+    return request('/api/attendance/scan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  resendAttendanceWhatsApp(id: string): Promise<{
+    ok: boolean;
+    record: AttendanceRecord;
+    db: FoundationDatabase;
+  }> {
+    return request(`/api/attendance/${encodeURIComponent(id)}/resend-whatsapp`, {
+      method: 'POST',
+    });
+  },
+
+  deleteAttendanceLog(id: string): Promise<FoundationDatabase> {
+    return request(`/api/attendance/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getWhatsAppStatus(unitId: string): Promise<{
+    status: WhatsAppRuntimeStatus;
+    allBots: WhatsAppRuntimeStatus[];
+    unitLabels: Array<{ id: string; code: string; name: string; category: string }>;
+  }> {
+    return request(`/api/whatsapp/${encodeURIComponent(unitId)}/status`);
+  },
+
+  saveWhatsAppConfig(
+    unitId: string,
+    payload: Omit<WhatsAppUnitConfig, 'unitId' | 'updatedAt'>
+  ): Promise<{ config: WhatsAppUnitConfig; db: FoundationDatabase }> {
+    return request(`/api/whatsapp/${encodeURIComponent(unitId)}/config`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  connectWhatsAppBot(unitId: string): Promise<{ status: WhatsAppRuntimeStatus }> {
+    return request(`/api/whatsapp/${encodeURIComponent(unitId)}/connect`, {
+      method: 'POST',
+    });
+  },
+
+  disconnectWhatsAppBot(unitId: string): Promise<{ status: WhatsAppRuntimeStatus }> {
+    return request(`/api/whatsapp/${encodeURIComponent(unitId)}/disconnect`, {
+      method: 'POST',
+    });
+  },
+
+  testWhatsAppBot(
+    unitId: string,
+    payload: { phone: string; senderUnitId?: string; message?: string }
+  ): Promise<{ ok: boolean; normalizedPhone?: string }> {
+    return request(`/api/whatsapp/${encodeURIComponent(unitId)}/test`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };

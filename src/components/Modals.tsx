@@ -10,6 +10,7 @@ import type {
   DayOfWeek,
   FoundationInfo,
   FoundationUnit,
+  PersonnelCategory,
   ProgramStatus,
   ScheduleEntry,
   ScholarshipStatus,
@@ -343,7 +344,8 @@ export function UnitModal({
             {canEditLeadership ? (
               activeTeachers.length === 0 ? (
                 <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
-                  Belum ada data guru aktif di yayasan. Tambahkan guru terlebih dahulu pada menu Data Guru.
+                  Belum ada data PTK aktif di yayasan. Tambahkan terlebih dahulu pada menu Data
+                  Pendidik &amp; Tendik.
                 </div>
               ) : (
                 <select
@@ -1094,7 +1096,8 @@ export function MemberModal({
             </label>
             {selectableTeachers.length === 0 && mustPickTeacherFromList ? (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
-                Belum ada data guru aktif yang tersedia. Tambahkan guru terlebih dahulu di menu Data Guru.
+                Belum ada data PTK aktif yang tersedia. Tambahkan terlebih dahulu di menu Data
+                Pendidik &amp; Tendik.
               </div>
             ) : (
               <select
@@ -1298,6 +1301,7 @@ export function TeacherModal({
   units,
   initialTeacher,
   defaultUnitId,
+  canAssignRole = false,
   onClose,
   onSubmit,
   saving,
@@ -1305,14 +1309,24 @@ export function TeacherModal({
   units: FoundationUnit[];
   initialTeacher?: TeacherRecord | null;
   defaultUnitId?: string;
+  canAssignRole?: boolean;
   onClose: () => void;
-  onSubmit: (data: Omit<TeacherRecord, 'id'> & { loginPassword?: string }) => Promise<void>;
+  onSubmit: (
+    data: Omit<TeacherRecord, 'id'> & {
+      loginPassword?: string;
+      loginRole?: UserRole;
+      loginUnitIds?: string[];
+    }
+  ) => Promise<void>;
   saving: boolean;
 }) {
   const [unitId, setUnitId] = useState(
     initialTeacher?.unitId || defaultUnitId || units[0]?.id || ''
   );
-  const [nip, setNip] = useState(initialTeacher?.nip ?? `GR-${new Date().getFullYear()}-01`);
+  const [personnelCategory, setPersonnelCategory] = useState<PersonnelCategory>(
+    initialTeacher?.personnelCategory || 'Pendidik (Guru)'
+  );
+  const [nip, setNip] = useState(initialTeacher?.nip ?? `PTK-${new Date().getFullYear()}-01`);
   const [fullName, setFullName] = useState(initialTeacher?.fullName ?? '');
   const [subject, setSubject] = useState(initialTeacher?.subject ?? '');
   const [education, setEducation] = useState(initialTeacher?.education ?? '');
@@ -1323,42 +1337,70 @@ export function TeacherModal({
     String(initialTeacher?.joinedYear ?? new Date().getFullYear())
   );
   const [loginPassword, setLoginPassword] = useState('');
+  const [loginRole, setLoginRole] = useState<UserRole>('GURU');
+  const [loginUnitIds, setLoginUnitIds] = useState<string[]>(() =>
+    [initialTeacher?.unitId || defaultUnitId || units[0]?.id || ''].filter(Boolean)
+  );
   const [formError, setFormError] = useState('');
+
+  const toggleLoginUnit = (id: string) => {
+    setLoginUnitIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
     if (!unitId || !nip.trim() || !fullName.trim()) {
-      setFormError('Unit, NIP/Kode Guru, dan nama lengkap wajib diisi.');
+      setFormError('Unit induk, NIP/NIY, dan nama lengkap wajib diisi.');
       return;
     }
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
-      setFormError('Email login guru yang valid wajib diisi agar guru dapat masuk ke aplikasi.');
+      setFormError('Email login yang valid wajib diisi agar pendidik/tendik dapat masuk ke aplikasi.');
       return;
     }
     if (!initialTeacher && loginPassword && loginPassword.length < 6) {
       setFormError('Kata sandi login awal minimal 6 karakter.');
       return;
     }
+    if (!initialTeacher && loginPassword && canAssignRole && loginRole === 'PENGURUS_UNIT' && loginUnitIds.length === 0) {
+      setFormError('Pilih minimal 1 unit kelolaan untuk akun Pengurus Unit / TU.');
+      return;
+    }
     await onSubmit({
       unitId,
+      personnelCategory,
       nip: nip.trim(),
       fullName: fullName.trim(),
-      subject: subject.trim() || 'Guru Kelas / Mapel',
+      subject:
+        subject.trim() ||
+        (personnelCategory === 'Tenaga Kependidikan (TU / Staf)'
+          ? 'Tata Usaha & Administrasi'
+          : 'Guru Kelas / Mapel'),
       education: education.trim() || undefined,
       email: trimmedEmail,
       phone: phone.trim(),
       status,
       joinedYear: Number(joinedYear) || new Date().getFullYear(),
-      ...(loginPassword ? { loginPassword } : {}),
+      ...(loginPassword
+        ? {
+            loginPassword,
+            ...(canAssignRole ? { loginRole, loginUnitIds } : {}),
+          }
+        : {}),
     });
   };
 
   return (
     <ModalShell
-      title={initialTeacher ? 'Ubah Data Guru Unit' : 'Tambah Data Guru Baru'}
-      subtitle="Daftarkan guru/ustadz di bawah unit. Email digunakan sebagai akses masuk ke Portal Guru."
+      title={
+        initialTeacher
+          ? 'Ubah Data Pendidik & Tendik'
+          : 'Tambah Pendidik & Tenaga Kependidikan'
+      }
+      subtitle="Daftarkan guru/ustadz maupun tenaga kependidikan (TU, operator, bendahara, staf). Email digunakan untuk akses login."
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -1369,23 +1411,34 @@ export function TeacherModal({
         )}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
-            <label className={labelCls}>NIP / Kode Guru</label>
+            <label className={labelCls}>Kategori PTK</label>
+            <select
+              value={personnelCategory}
+              onChange={(e) => setPersonnelCategory(e.target.value as PersonnelCategory)}
+              className={inputCls}
+            >
+              <option value="Pendidik (Guru)">Pendidik (Guru / Ustadz)</option>
+              <option value="Tenaga Kependidikan (TU / Staf)">Tenaga Kependidikan (TU / Staf)</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>NIP / NIY / Kode PTK</label>
             <input
               type="text"
               value={nip}
               onChange={(e) => setNip(e.target.value)}
-              placeholder="GR-MI-004"
+              placeholder="PTK-MI-004"
               className={`${inputCls} font-mono`}
               required
             />
           </div>
-          <div className="sm:col-span-2">
+          <div>
             <label className={labelCls}>Nama Lengkap &amp; Gelar</label>
             <input
               type="text"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              placeholder="Contoh: Ustadz Ahmad Syafi'i, S.Pd.I."
+              placeholder="Contoh: Ahmad Syafi'i, S.Pd."
               className={inputCls}
               required
             />
@@ -1394,10 +1447,14 @@ export function TeacherModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className={labelCls}>Unit Penempatan</label>
+            <label className={labelCls}>Unit Induk Penempatan</label>
             <select
               value={unitId}
-              onChange={(e) => setUnitId(e.target.value)}
+              onChange={(e) => {
+                const nextUid = e.target.value;
+                setUnitId(nextUid);
+                setLoginUnitIds((prev) => (prev.length <= 1 ? [nextUid] : prev));
+              }}
               className={inputCls}
               required
             >
@@ -1409,12 +1466,20 @@ export function TeacherModal({
             </select>
           </div>
           <div>
-            <label className={labelCls}>Mata Pelajaran / Bidang Ajar</label>
+            <label className={labelCls}>
+              {personnelCategory === 'Tenaga Kependidikan (TU / Staf)'
+                ? 'Bidang Tugas / Bagian'
+                : 'Mata Pelajaran / Bidang Ajar'}
+            </label>
             <input
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              placeholder="Contoh: Tahfidz & Bahasa Arab"
+              placeholder={
+                personnelCategory === 'Tenaga Kependidikan (TU / Staf)'
+                  ? 'Contoh: Tata Usaha / Operator / Bendahara'
+                  : 'Contoh: Tahfidz & Bahasa Arab'
+              }
               className={inputCls}
               required
             />
@@ -1428,7 +1493,7 @@ export function TeacherModal({
               type="text"
               value={education}
               onChange={(e) => setEducation(e.target.value)}
-              placeholder="S1 PAI"
+              placeholder="S1 / SMA / D3"
               className={inputCls}
             />
           </div>
@@ -1459,12 +1524,12 @@ export function TeacherModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className={labelCls}>Email Login Guru (Wajib)</label>
+            <label className={labelCls}>Email Login PTK (Wajib)</label>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="guru@cendekianusantara.or.id"
+              placeholder="nama@cendekianusantara.or.id"
               className={inputCls}
               required
             />
@@ -1482,19 +1547,74 @@ export function TeacherModal({
         </div>
 
         {!initialTeacher && (
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
-            <label className={labelCls}>Kata Sandi Login Awal (Opsional, min. 6 karakter)</label>
-            <input
-              type="password"
-              minLength={6}
-              value={loginPassword}
-              onChange={(e) => setLoginPassword(e.target.value)}
-              placeholder="Kosongkan agar guru mengaktivasi mandiri memakai Email + NIP"
-              className={inputCls}
-            />
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+            <div>
+              <label className={labelCls}>Kata Sandi Login Awal (Opsional, min. 6 karakter)</label>
+              <input
+                type="password"
+                minLength={6}
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Kosongkan untuk aktivasi mandiri memakai Email + NIP"
+                className={inputCls}
+              />
+            </div>
+
+            {canAssignRole && loginPassword.length > 0 && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                <div>
+                  <label className={labelCls}>Peran Akses Login</label>
+                  <select
+                    value={loginRole}
+                    onChange={(e) => setLoginRole(e.target.value as UserRole)}
+                    className={inputCls}
+                  >
+                    <option value="GURU">Pendidik / Staf (Portal PTK &amp; Absensi Unit)</option>
+                    <option value="PENGURUS_UNIT">
+                      Pengurus Unit / TU / Operator (Kelola Unit)
+                    </option>
+                    <option value="PENGURUS_YAYASAN">
+                      Pengurus Yayasan (Akses Pusat &amp; Semua Unit)
+                    </option>
+                  </select>
+                </div>
+
+                {loginRole === 'PENGURUS_UNIT' && units.length > 1 && (
+                  <div>
+                    <label className={labelCls}>Penempatan Unit yang Dikelola</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-1">
+                      {units.map((u) => {
+                        const checked = loginUnitIds.includes(u.id);
+                        return (
+                          <label
+                            key={u.id}
+                            className={`flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer ${
+                              checked
+                                ? 'bg-emerald-50 border-emerald-300 text-slate-900'
+                                : 'bg-white border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleLoginUnit(u.id)}
+                              className="accent-emerald-800"
+                            />
+                            <span className="truncate">
+                              {u.code} — {u.name}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <p className="text-[11px] text-slate-500">
-              Jika dikosongkan, guru tetap dapat langsung membuat kata sandinya sendiri melalui menu
-              Aktivasi Login Guru menggunakan Email &amp; NIP terdaftar.
+              Jika kata sandi dikosongkan, yang bersangkutan tetap dapat membuat sandinya sendiri
+              melalui menu Aktivasi Login menggunakan Email &amp; NIP terdaftar.
             </p>
           </div>
         )}
@@ -1512,7 +1632,7 @@ export function TeacherModal({
             disabled={saving}
             className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
           >
-            {saving ? 'Menyimpan...' : initialTeacher ? 'Simpan Perubahan' : 'Simpan Data Guru'}
+            {saving ? 'Menyimpan...' : initialTeacher ? 'Simpan Perubahan' : 'Simpan Data PTK'}
           </button>
         </div>
       </form>
@@ -3132,6 +3252,7 @@ export function TeacherPasswordModal({
   teacher,
   loginSummary,
   canChangeRole,
+  units = [],
   onClose,
   onSubmit,
   saving,
@@ -3139,39 +3260,69 @@ export function TeacherPasswordModal({
   teacher: TeacherRecord;
   loginSummary?: TeacherLoginSummary | null;
   canChangeRole: boolean;
+  units?: FoundationUnit[];
   onClose: () => void;
-  onSubmit: (payload: { teacherId: string; password: string; role?: UserRole }) => Promise<void>;
+  onSubmit: (payload: {
+    teacherId: string;
+    password?: string;
+    role?: UserRole;
+    unitIds?: string[];
+  }) => Promise<void>;
   saving: boolean;
 }) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [role, setRole] = useState<UserRole>(
-    loginSummary?.accountRole === 'PENGURUS_UNIT' ? 'PENGURUS_UNIT' : 'GURU'
-  );
+  const [role, setRole] = useState<UserRole>(loginSummary?.accountRole || 'GURU');
+  const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>(() => {
+    const existing = loginSummary?.accountUnitIds;
+    if (Array.isArray(existing) && existing.length > 0) return existing;
+    return teacher.unitId ? [teacher.unitId] : [];
+  });
   const [formError, setFormError] = useState('');
+
+  const canSkipPassword = Boolean(loginSummary?.hasAccount && canChangeRole);
+
+  const toggleUnit = (uid: string) => {
+    setSelectedUnitIds((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
-    if (password.length < 6) {
+    if (!canSkipPassword && password.length < 6) {
       setFormError('Kata sandi minimal 6 karakter.');
+      return;
+    }
+    if (password.length > 0 && password.length < 6) {
+      setFormError('Kata sandi baru minimal 6 karakter.');
       return;
     }
     if (password !== confirmPassword) {
       setFormError('Konfirmasi kata sandi tidak cocok.');
       return;
     }
+    if (canChangeRole && role === 'PENGURUS_UNIT' && selectedUnitIds.length === 0) {
+      setFormError('Pilih minimal 1 unit penempatan untuk peran Pengurus Unit / TU.');
+      return;
+    }
     await onSubmit({
       teacherId: teacher.id,
-      password,
-      ...(canChangeRole ? { role } : {}),
+      ...(password ? { password } : {}),
+      ...(canChangeRole
+        ? {
+            role,
+            ...(role === 'PENGURUS_UNIT' ? { unitIds: selectedUnitIds } : {}),
+          }
+        : {}),
     });
   };
 
   return (
     <ModalShell
-      title="Atur Kata Sandi Login Guru"
-      subtitle="Tetapkan atau reset kata sandi akun login agar guru dapat mengakses Portal Guru."
+      title="Atur Akses Login, Peran & Penempatan Unit"
+      subtitle="Tetapkan kata sandi, peran akses (Guru / TU Pengurus Unit / Pengurus Yayasan), dan unit penempatan."
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -3184,13 +3335,19 @@ export function TeacherPasswordModal({
         <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-1">
           <p className="font-semibold text-slate-900">{teacher.fullName}</p>
           <p className="text-slate-600 font-mono">
-            NIP: {teacher.nip} · Email: {teacher.email || '(Belum diisi)'}
+            NIP/NIY: {teacher.nip} · Email: {teacher.email || '(Belum diisi)'}
           </p>
           <p className="text-slate-500">
             Status Akun:{' '}
             <span className="font-medium text-slate-800">
               {loginSummary?.hasAccount
-                ? `Sudah Aktif (${loginSummary.accountRole === 'PENGURUS_UNIT' ? 'Pengurus Unit' : loginSummary.accountRole === 'PENGURUS_YAYASAN' ? 'Pengurus Yayasan' : 'Guru'})`
+                ? `Sudah Aktif (${
+                    loginSummary.accountRole === 'PENGURUS_UNIT'
+                      ? 'Pengurus Unit / TU'
+                      : loginSummary.accountRole === 'PENGURUS_YAYASAN'
+                        ? 'Pengurus Yayasan'
+                        : 'Pendidik / Staf'
+                  })`
                 : 'Belum Diaktivasi'}
             </span>
           </p>
@@ -3198,49 +3355,95 @@ export function TeacherPasswordModal({
 
         {!teacher.email?.includes('@') && (
           <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg">
-            Lengkapi alamat email guru pada menu Ubah Data Guru terlebih dahulu sebelum mengatur kata sandi.
+            Lengkapi alamat email pada tombol Ubah Data terlebih dahulu sebelum mengatur akses login.
           </p>
         )}
 
-        {canChangeRole && loginSummary?.accountRole !== 'PENGURUS_YAYASAN' && (
-          <div>
-            <label className={labelCls}>Peran Login</label>
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value as UserRole)}
-              className={inputCls}
-            >
-              <option value="GURU">Guru Yayasan (Portal Guru &amp; Panitia PPDB jika ditugaskan)</option>
-              <option value="PENGURUS_UNIT">Pengurus Unit (Manajemen Operasional Unit)</option>
-            </select>
+        {canChangeRole && (
+          <div className="space-y-3">
+            <div>
+              <label className={labelCls}>Peran Akses Login</label>
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value as UserRole)}
+                className={inputCls}
+              >
+                <option value="GURU">
+                  Pendidik / Staf (Portal PTK, Absensi &amp; Panitia PPDB)
+                </option>
+                <option value="PENGURUS_UNIT">
+                  Pengurus Unit / TU / Operator (Manajemen Operasional Unit)
+                </option>
+                <option value="PENGURUS_YAYASAN">
+                  Pengurus Yayasan (Akses Pusat &amp; Seluruh Unit)
+                </option>
+              </select>
+            </div>
+
+            {role === 'PENGURUS_UNIT' && units.length > 0 && (
+              <div>
+                <label className={labelCls}>Penempatan Unit yang Dikelola (Pilih 1 atau lebih)</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1 max-h-44 overflow-y-auto">
+                  {units.map((u) => {
+                    const checked = selectedUnitIds.includes(u.id);
+                    return (
+                      <label
+                        key={u.id}
+                        className={`flex items-center gap-2 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-emerald-50 border-emerald-300 text-slate-900'
+                            : 'bg-white border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleUnit(u.id)}
+                          className="accent-emerald-800"
+                        />
+                        <span className="truncate font-medium">
+                          {u.code} — {u.name}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         <div>
-          <label className={labelCls}>Kata Sandi Baru (minimal 6 karakter)</label>
+          <label className={labelCls}>
+            {canSkipPassword
+              ? 'Kata Sandi Baru (Opsional — kosongkan jika hanya mengubah peran/unit)'
+              : 'Kata Sandi Baru (minimal 6 karakter)'}
+          </label>
           <input
             type="password"
-            minLength={6}
+            minLength={canSkipPassword ? undefined : 6}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
             className={inputCls}
-            required
+            required={!canSkipPassword}
           />
         </div>
 
-        <div>
-          <label className={labelCls}>Ulangi Kata Sandi Baru</label>
-          <input
-            type="password"
-            minLength={6}
-            value={confirmPassword}
-            onChange={(e) => setConfirmPassword(e.target.value)}
-            placeholder="••••••••"
-            className={inputCls}
-            required
-          />
-        </div>
+        {(password.length > 0 || !canSkipPassword) && (
+          <div>
+            <label className={labelCls}>Ulangi Kata Sandi Baru</label>
+            <input
+              type="password"
+              minLength={6}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="••••••••"
+              className={inputCls}
+              required={password.length > 0 || !canSkipPassword}
+            />
+          </div>
+        )}
 
         <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
           <button
@@ -3255,7 +3458,7 @@ export function TeacherPasswordModal({
             disabled={saving || !teacher.email?.includes('@')}
             className="px-4 py-2 text-sm font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-60 transition-colors"
           >
-            {saving ? 'Menyimpan...' : 'Simpan Kata Sandi'}
+            {saving ? 'Menyimpan...' : 'Simpan Pengaturan Akses'}
           </button>
         </div>
       </form>

@@ -7,6 +7,7 @@ import {
   GraduationCap,
   KeyRound,
   Network,
+  ScanBarcode,
   Users,
 } from 'lucide-react';
 import type {
@@ -32,7 +33,7 @@ interface TeacherPortalViewProps {
   ppdbConfigs: PpdbUnitConfig[];
   studentsCount: number;
   onChangePassword: () => void;
-  onOpenRoute: (route: 'unit' | 'curriculum' | 'students' | 'ppdb') => void;
+  onOpenRoute: (route: 'unit' | 'curriculum' | 'students' | 'ppdb' | 'attendance') => void;
 }
 
 const DAY_ORDER: DayOfWeek[] = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
@@ -152,14 +153,24 @@ export function TeacherPortalView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onChangePassword}
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
-        >
-          <KeyRound className="w-3.5 h-3.5 text-slate-500" />
-          <span>Ubah Kata Sandi</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start sm:self-center">
+          <button
+            type="button"
+            onClick={() => onOpenRoute('attendance')}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ScanBarcode className="w-3.5 h-3.5" />
+            <span>Scan Barcode Absensi</span>
+          </button>
+          <button
+            type="button"
+            onClick={onChangePassword}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-slate-500" />
+            <span>Ubah Kata Sandi</span>
+          </button>
+        </div>
       </section>
 
       {/* KPI Cards */}
@@ -367,7 +378,21 @@ export function TeacherPortalView({
       </section>
 
       {/* Quick Access Navigation */}
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <button
+          type="button"
+          onClick={() => onOpenRoute('attendance')}
+          className="p-4 bg-white border border-emerald-200 rounded-xl text-left hover:border-emerald-400 hover:bg-emerald-50/40 transition-colors"
+        >
+          <div className="flex items-center gap-2 text-emerald-800 font-semibold text-sm">
+            <ScanBarcode className="w-4 h-4" />
+            <span>Scan Barcode Absensi</span>
+          </div>
+          <p className="text-xs text-slate-500 mt-1">
+            Catat kehadiran siswa pada jam pelajaran Anda &amp; kirim WA ke orang tua.
+          </p>
+        </button>
+
         <button
           type="button"
           onClick={() => onOpenRoute('unit')}
@@ -392,7 +417,7 @@ export function TeacherPortalView({
             <span>Daftar Siswa / Santri Unit</span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Akses buku induk peserta didik yang terdaftar di unit penempatan Anda.
+            Akses buku induk peserta didik &amp; cetak kartu barcode siswa unit Anda.
           </p>
         </button>
 

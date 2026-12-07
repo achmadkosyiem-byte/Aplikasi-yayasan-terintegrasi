@@ -19,11 +19,20 @@ import {
 } from './server/regions.ts';
 import { initialSeedData } from './server/seed.ts';
 import { resolveWebsiteDisplayConfig } from './src/lib/websiteDefaults.ts';
-import { PPDB_COMMITTEE_ROLES } from './src/types/foundation.ts';
+import {
+  connectUnitBot,
+  disconnectUnitBot,
+  getAllConnectedBotStatuses,
+  getUnitBotStatus,
+  restoreSavedWhatsAppSessions,
+  sendWhatsAppFromUnitBot,
+} from './server/whatsappBot.ts';
+import { DEFAULT_WHATSAPP_TEMPLATE, PPDB_COMMITTEE_ROLES } from './src/types/foundation.ts';
 import type {
   AcademicCalendarEvent,
   AcademicYearRecord,
   AppUpdateStatus,
+  AttendanceRecord,
   AuthUser,
   ClassGroupRecord,
   CurriculumStandardRecord,
@@ -60,6 +69,7 @@ import type {
   UpdateHistoryEntry,
   UserRole,
   WebsiteDisplayConfig,
+  WhatsAppUnitConfig,
 } from './src/types/foundation.ts';
 
 const execFileAsync = promisify(execFile);
@@ -462,6 +472,34 @@ function ensureDb(): FoundationDatabase {
         }
         return next;
       });
+    }
+    if (!Array.isArray(parsed.attendanceLogs)) {
+      parsed.attendanceLogs = [];
+      mutated = true;
+    }
+    if (!Array.isArray(parsed.whatsappUnitConfigs)) {
+      parsed.whatsappUnitConfigs = parsed.units.map((u) => ({
+        unitId: u.id,
+        enabled: false,
+        senderUnitId: u.id,
+        messageTemplate: DEFAULT_WHATSAPP_TEMPLATE,
+        preventDuplicateMinutes: 30,
+      }));
+      mutated = true;
+    } else {
+      const waCfgIds = new Set(parsed.whatsappUnitConfigs.map((c) => c.unitId));
+      for (const unit of parsed.units) {
+        if (!waCfgIds.has(unit.id)) {
+          mutated = true;
+          parsed.whatsappUnitConfigs.push({
+            unitId: unit.id,
+            enabled: false,
+            senderUnitId: unit.id,
+            messageTemplate: DEFAULT_WHATSAPP_TEMPLATE,
+            preventDuplicateMinutes: 30,
+          });
+        }
+      }
     }
     if (Array.isArray(parsed.students)) {
       parsed.students = parsed.students.map((stu) => {
@@ -1079,6 +1117,10 @@ function sanitizeDbForUser(db: FoundationDatabase, user: AuthUser): FoundationDa
         Array.isArray(reg.unitIds) && reg.unitIds.length > 0 ? reg.unitIds : [reg.unitId];
       return list.some((uid) => ppdbAllowedUnits.includes(uid));
     }),
+    attendanceLogs: (db.attendanceLogs || []).filter((log) => allowedUnits.includes(log.unitId)),
+    whatsappUnitConfigs: (db.whatsappUnitConfigs || []).filter((cfg) =>
+      allowedUnits.includes(cfg.unitId)
+    ),
   };
 }
 
@@ -2091,6 +2133,13 @@ async function startServer() {
         hasAccount: Boolean(acc),
         accountId: acc?.id,
         accountRole: acc?.role,
+        accountUnitIds: acc
+          ? Array.isArray(acc.unitIds) && acc.unitIds.length > 0
+            ? acc.unitIds
+            : acc.unitId
+              ? [acc.unitId]
+              : []
+          : undefined,
       };
     });
     res.json(summaries);
@@ -2099,37 +2148,36 @@ async function startServer() {
   app.post('/api/auth/teacher-password', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.user!;
     if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
-      res.status(403).json({ error: 'Akses ditolak untuk mengatur login guru.' });
+      res.status(403).json({ error: 'Akses ditolak untuk mengatur akun login PTK.' });
       return;
     }
     const body = req.body as {
       teacherId?: string;
       password?: string;
       role?: UserRole;
+      unitIds?: string[];
     };
     const teacherId = String(body.teacherId || '').trim();
     const password = String(body.password || '');
-    if (!teacherId || password.length < 6) {
-      res.status(400).json({
-        error: 'Guru dan kata sandi baru (minimal 6 karakter) wajib diisi.',
-      });
+    if (!teacherId) {
+      res.status(400).json({ error: 'Data pendidik / tenaga kependidikan wajib dipilih.' });
       return;
     }
 
     const db = ensureDb();
     const teacher = (db.teachers || []).find((t) => t.id === teacherId);
     if (!teacher) {
-      res.status(404).json({ error: 'Data guru tidak ditemukan.' });
+      res.status(404).json({ error: 'Data pendidik / tenaga kependidikan tidak ditemukan.' });
       return;
     }
     if (!canAccessUnit(user, teacher.unitId)) {
-      res.status(403).json({ error: 'Anda tidak memiliki akses untuk mengatur akun guru unit lain.' });
+      res.status(403).json({ error: 'Anda tidak memiliki akses untuk mengatur akun PTK unit lain.' });
       return;
     }
     const email = teacher.email.trim().toLowerCase();
     if (!email || !email.includes('@')) {
       res.status(400).json({
-        error: 'Lengkapi email yang valid pada Data Guru terlebih dahulu sebelum mengatur kata sandi login.',
+        error: 'Lengkapi email yang valid pada Data PTK terlebih dahulu sebelum mengatur akses login.',
       });
       return;
     }
@@ -2143,46 +2191,89 @@ async function startServer() {
     );
     if (conflictingEmailIdx !== -1) {
       res.status(409).json({
-        error: 'Email guru ini sudah digunakan oleh akun lain.',
+        error: 'Email ini sudah digunakan oleh akun lain.',
       });
       return;
     }
 
-    const { salt, hash } = hashPassword(password);
+    if (existingIdx === -1 && password.length < 6) {
+      res.status(400).json({
+        error: 'Kata sandi baru minimal 6 karakter wajib diisi untuk aktivasi akun baru.',
+      });
+      return;
+    }
+    if (existingIdx !== -1 && password.length > 0 && password.length < 6) {
+      res.status(400).json({
+        error: 'Kata sandi baru minimal 6 karakter.',
+      });
+      return;
+    }
+    if (existingIdx !== -1 && !password && user.role !== 'PENGURUS_YAYASAN') {
+      res.status(400).json({
+        error: 'Kata sandi baru minimal 6 karakter wajib diisi.',
+      });
+      return;
+    }
+
+    const validUnitSet = new Set(db.units.map((u) => u.id));
+    const requestedUnitIds = Array.isArray(body.unitIds)
+      ? Array.from(new Set(body.unitIds.map((id) => String(id || '').trim()).filter((id) => validUnitSet.has(id))))
+      : [];
+
     if (existingIdx !== -1) {
       const prev = store.accounts[existingIdx];
       let nextRole = prev.role;
-      if (user.role === 'PENGURUS_YAYASAN' && (body.role === 'GURU' || body.role === 'PENGURUS_UNIT')) {
+      if (
+        user.role === 'PENGURUS_YAYASAN' &&
+        (body.role === 'GURU' || body.role === 'PENGURUS_UNIT' || body.role === 'PENGURUS_YAYASAN')
+      ) {
         nextRole = body.role;
       }
+      const nextUnitIds =
+        nextRole === 'PENGURUS_YAYASAN'
+          ? undefined
+          : nextRole === 'GURU'
+            ? [teacher.unitId]
+            : user.role === 'PENGURUS_YAYASAN' && requestedUnitIds.length > 0
+              ? requestedUnitIds
+              : Array.isArray(prev.unitIds) && prev.unitIds.length > 0
+                ? prev.unitIds
+                : [teacher.unitId];
+
+      const passwordPatch = password ? hashPassword(password) : null;
       store.accounts[existingIdx] = {
         ...prev,
         email,
         fullName: teacher.fullName,
         teacherId: teacher.id,
         role: nextRole,
-        unitId: nextRole === 'PENGURUS_YAYASAN' ? undefined : prev.unitId || teacher.unitId,
-        unitIds:
-          nextRole === 'PENGURUS_YAYASAN'
-            ? undefined
-            : Array.isArray(prev.unitIds) && prev.unitIds.length > 0
-              ? prev.unitIds
-              : [teacher.unitId],
-        passwordSalt: salt,
-        passwordHash: hash,
+        unitId: nextRole === 'PENGURUS_YAYASAN' ? undefined : nextUnitIds?.[0] || teacher.unitId,
+        unitIds: nextUnitIds,
+        passwordSalt: passwordPatch ? passwordPatch.salt : prev.passwordSalt,
+        passwordHash: passwordPatch ? passwordPatch.hash : prev.passwordHash,
       };
     } else {
       const nextRole: UserRole =
-        user.role === 'PENGURUS_YAYASAN' && body.role === 'PENGURUS_UNIT'
-          ? 'PENGURUS_UNIT'
+        user.role === 'PENGURUS_YAYASAN' &&
+        (body.role === 'PENGURUS_UNIT' || body.role === 'PENGURUS_YAYASAN')
+          ? body.role
           : 'GURU';
+      const nextUnitIds =
+        nextRole === 'PENGURUS_YAYASAN'
+          ? undefined
+          : nextRole === 'PENGURUS_UNIT' &&
+              user.role === 'PENGURUS_YAYASAN' &&
+              requestedUnitIds.length > 0
+            ? requestedUnitIds
+            : [teacher.unitId];
+      const { salt, hash } = hashPassword(password);
       store.accounts.push({
         id: makeId('acc'),
         email,
         fullName: teacher.fullName,
         role: nextRole,
-        unitId: teacher.unitId,
-        unitIds: [teacher.unitId],
+        unitId: nextRole === 'PENGURUS_YAYASAN' ? undefined : nextUnitIds?.[0] || teacher.unitId,
+        unitIds: nextUnitIds,
         teacherId: teacher.id,
         passwordSalt: salt,
         passwordHash: hash,
@@ -2531,6 +2622,9 @@ async function startServer() {
         };
       })
       .filter((reg): reg is PpdbRegistration => reg !== null);
+    db.attendanceLogs = (db.attendanceLogs || []).filter((log) => log.unitId !== id);
+    db.whatsappUnitConfigs = (db.whatsappUnitConfigs || []).filter((cfg) => cfg.unitId !== id);
+    void disconnectUnitBot(id);
     saveDb(db);
     res.json(db);
   });
@@ -2871,23 +2965,27 @@ async function startServer() {
   // ==========================================
   app.post('/api/teachers', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.user!;
-    const body = req.body as Omit<TeacherRecord, 'id'> & { loginPassword?: string };
+    const body = req.body as Omit<TeacherRecord, 'id'> & {
+      loginPassword?: string;
+      loginRole?: UserRole;
+      loginUnitIds?: string[];
+    };
     if (!body.fullName || !body.nip || !body.unitId) {
-      res.status(400).json({ error: 'NIP/NUPTK, nama lengkap guru, dan unit wajib diisi.' });
+      res.status(400).json({ error: 'NIP/NIY, nama lengkap, dan unit wajib diisi.' });
       return;
     }
     if (!canAccessUnit(user, body.unitId)) {
-      res.status(403).json({ error: 'Akses ditolak untuk menambah data guru di unit ini.' });
+      res.status(403).json({ error: 'Akses ditolak untuk menambah data pendidik / tendik di unit ini.' });
       return;
     }
     const loginPassword = String(body.loginPassword || '');
     const cleanEmail = String(body.email || '').trim().toLowerCase();
     if (loginPassword && loginPassword.length < 6) {
-      res.status(400).json({ error: 'Kata sandi login guru minimal 6 karakter.' });
+      res.status(400).json({ error: 'Kata sandi login awal minimal 6 karakter.' });
       return;
     }
     if (loginPassword && (!cleanEmail || !cleanEmail.includes('@'))) {
-      res.status(400).json({ error: 'Email guru yang valid wajib diisi jika mengatur kata sandi login.' });
+      res.status(400).json({ error: 'Email yang valid wajib diisi jika mengatur kata sandi login.' });
       return;
     }
 
@@ -2895,17 +2993,25 @@ async function startServer() {
     const store = loginPassword && cleanEmail ? ensureAuthStore() : null;
     if (store && store.accounts.some((a) => a.email === cleanEmail)) {
       res.status(409).json({
-        error: `Email ${cleanEmail} sudah terdaftar untuk akun login lain. Gunakan email berbeda atau atur ulang sandi di menu Kelola Akun.`,
+        error: `Email ${cleanEmail} sudah terdaftar untuk akun login lain. Gunakan email berbeda atau atur ulang akses di daftar akun.`,
       });
       return;
     }
+
+    const category =
+      body.personnelCategory === 'Tenaga Kependidikan (TU / Staf)'
+        ? 'Tenaga Kependidikan (TU / Staf)'
+        : 'Pendidik (Guru)';
 
     const newTeacher: TeacherRecord = {
       id: makeId('tchr'),
       nip: String(body.nip).trim(),
       fullName: String(body.fullName).trim(),
       unitId: body.unitId,
-      subject: String(body.subject || 'Guru Kelas / Mapel').trim(),
+      personnelCategory: category,
+      subject: String(
+        body.subject || (category === 'Tenaga Kependidikan (TU / Staf)' ? 'Tata Usaha / Administrasi' : 'Guru Kelas / Mapel')
+      ).trim(),
       education: String(body.education || '').trim() || undefined,
       email: String(body.email || '').trim(),
       phone: String(body.phone || '').trim(),
@@ -2915,14 +3021,36 @@ async function startServer() {
     db.teachers.unshift(newTeacher);
 
     if (store && loginPassword && cleanEmail) {
+      const validUnitSet = new Set(db.units.map((u) => u.id));
+      const requestedUnitIds = Array.isArray(body.loginUnitIds)
+        ? Array.from(
+            new Set(
+              body.loginUnitIds
+                .map((id) => String(id || '').trim())
+                .filter((id) => validUnitSet.has(id) && canAccessUnit(user, id))
+            )
+          )
+        : [];
+      const nextRole: UserRole =
+        user.role === 'PENGURUS_YAYASAN' &&
+        (body.loginRole === 'PENGURUS_UNIT' || body.loginRole === 'PENGURUS_YAYASAN')
+          ? body.loginRole
+          : 'GURU';
+      const nextUnitIds =
+        nextRole === 'PENGURUS_YAYASAN'
+          ? undefined
+          : nextRole === 'PENGURUS_UNIT' && requestedUnitIds.length > 0
+            ? requestedUnitIds
+            : [newTeacher.unitId];
+
       const { salt, hash } = hashPassword(loginPassword);
       store.accounts.push({
         id: makeId('acc'),
         email: cleanEmail,
         fullName: newTeacher.fullName,
-        role: 'GURU',
-        unitId: newTeacher.unitId,
-        unitIds: [newTeacher.unitId],
+        role: nextRole,
+        unitId: nextRole === 'PENGURUS_YAYASAN' ? undefined : nextUnitIds?.[0] || newTeacher.unitId,
+        unitIds: nextUnitIds,
         teacherId: newTeacher.id,
         passwordSalt: salt,
         passwordHash: hash,
@@ -4694,6 +4822,562 @@ async function startServer() {
     }
   );
 
+  // ==========================================
+  // STUDENT BARCODE ATTENDANCE & WHATSAPP BOT ROUTES
+  // ==========================================
+  function getJakartaClockParts(date = new Date()): {
+    sessionDate: string;
+    timeHHMM: string;
+    dayName: DayOfWeek;
+    displayDate: string;
+  } {
+    const dateParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+    const timeParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+    const weekdayShort = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      weekday: 'short',
+    }).format(date);
+    const weekdayMap: Record<string, DayOfWeek> = {
+      Mon: 'Senin',
+      Tue: 'Selasa',
+      Wed: 'Rabu',
+      Thu: 'Kamis',
+      Fri: 'Jumat',
+      Sat: 'Sabtu',
+      Sun: 'Minggu',
+    };
+    const displayDate = new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(date);
+
+    return {
+      sessionDate: dateParts,
+      timeHHMM: timeParts,
+      dayName: weekdayMap[weekdayShort] || 'Senin',
+      displayDate,
+    };
+  }
+
+  function resolveUnitWaConfig(db: FoundationDatabase, unitId: string): WhatsAppUnitConfig {
+    const existing = (db.whatsappUnitConfigs || []).find((c) => c.unitId === unitId);
+    if (existing) {
+      return {
+        unitId: existing.unitId,
+        enabled: Boolean(existing.enabled),
+        senderUnitId:
+          existing.senderUnitId && db.units.some((u) => u.id === existing.senderUnitId)
+            ? existing.senderUnitId
+            : unitId,
+        messageTemplate: existing.messageTemplate?.trim() || DEFAULT_WHATSAPP_TEMPLATE,
+        preventDuplicateMinutes:
+          typeof existing.preventDuplicateMinutes === 'number' && existing.preventDuplicateMinutes >= 0
+            ? existing.preventDuplicateMinutes
+            : 30,
+        updatedAt: existing.updatedAt,
+      };
+    }
+    return {
+      unitId,
+      enabled: false,
+      senderUnitId: unitId,
+      messageTemplate: DEFAULT_WHATSAPP_TEMPLATE,
+      preventDuplicateMinutes: 30,
+    };
+  }
+
+  function renderWhatsAppTemplate(
+    template: string,
+    vars: {
+      wali: string;
+      namaSiswa: string;
+      nis: string;
+      unit: string;
+      guru: string;
+      mapel: string;
+      kelas: string;
+      tanggal: string;
+      waktu: string;
+    }
+  ): string {
+    return template
+      .replace(/\{wali\}/gi, vars.wali)
+      .replace(/\{nama_siswa\}/gi, vars.namaSiswa)
+      .replace(/\{nis\}/gi, vars.nis)
+      .replace(/\{unit\}/gi, vars.unit)
+      .replace(/\{guru\}/gi, vars.guru)
+      .replace(/\{mapel\}/gi, vars.mapel)
+      .replace(/\{kelas\}/gi, vars.kelas)
+      .replace(/\{tanggal\}/gi, vars.tanggal)
+      .replace(/\{waktu\}/gi, vars.waktu);
+  }
+
+  function findStudentByBarcodeInUnit(
+    db: FoundationDatabase,
+    unitId: string,
+    rawBarcode: string
+  ): StudentRecord | undefined {
+    const cleaned = String(rawBarcode || '').trim();
+    if (!cleaned) return undefined;
+    const stripped = cleaned.replace(/^SISWA[:\-]/i, '').trim().toLowerCase();
+    const cleanedLower = cleaned.toLowerCase();
+    return (db.students || []).find((stu) => {
+      const unitIds = getRecordUnitIds(stu);
+      if (!unitIds.includes(unitId)) return false;
+      return (
+        stu.nis.trim().toLowerCase() === cleanedLower ||
+        stu.nis.trim().toLowerCase() === stripped ||
+        stu.id.trim().toLowerCase() === cleanedLower ||
+        stu.id.trim().toLowerCase() === stripped
+      );
+    });
+  }
+
+  app.post('/api/attendance/scan', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const body = req.body as {
+      unitId?: string;
+      barcode?: string;
+      teacherId?: string;
+      scheduleId?: string;
+      subjectId?: string;
+      subjectName?: string;
+      className?: string;
+      forceResend?: boolean;
+    };
+
+    const unitId = String(body.unitId || '').trim();
+    const barcode = String(body.barcode || '').trim();
+    if (!unitId || !barcode) {
+      res.status(400).json({ error: 'Unit dan kode barcode kartu siswa wajib diisi.' });
+      return;
+    }
+    if (!canAccessUnit(user, unitId)) {
+      res.status(403).json({ error: 'Akses ditolak untuk mencatat absensi pada unit ini.' });
+      return;
+    }
+
+    const db = ensureDb();
+    const unit = db.units.find((u) => u.id === unitId);
+    if (!unit) {
+      res.status(404).json({ error: 'Unit tidak ditemukan.' });
+      return;
+    }
+
+    const student = findStudentByBarcodeInUnit(db, unitId, barcode);
+    if (!student) {
+      res.status(404).json({
+        error: `Kartu siswa dengan barcode "${barcode}" tidak ditemukan di unit ${unit.name}.`,
+      });
+      return;
+    }
+
+    let resolvedTeacher: TeacherRecord | undefined;
+    if (user.role === 'GURU') {
+      resolvedTeacher =
+        (user.teacherId
+          ? db.teachers.find((t) => t.id === user.teacherId && t.unitId === unitId)
+          : undefined) ||
+        db.teachers.find(
+          (t) =>
+            t.unitId === unitId &&
+            t.email.trim().toLowerCase() === user.email.trim().toLowerCase()
+        );
+    } else if (body.teacherId) {
+      resolvedTeacher = db.teachers.find(
+        (t) => t.id === body.teacherId && t.unitId === unitId
+      );
+    }
+    if (!resolvedTeacher && body.teacherId && user.role !== 'GURU') {
+      res.status(400).json({ error: 'Guru pengajar yang dipilih tidak terdaftar pada unit ini.' });
+      return;
+    }
+    if (!resolvedTeacher) {
+      resolvedTeacher = db.teachers.find((t) => t.unitId === unitId);
+    }
+
+    const teacherName = resolvedTeacher?.fullName || user.fullName;
+    const clock = getJakartaClockParts();
+
+    let resolvedSchedule: ScheduleEntry | undefined;
+    if (body.scheduleId) {
+      resolvedSchedule = (db.schedules || []).find(
+        (sch) => sch.id === body.scheduleId && sch.unitId === unitId
+      );
+    } else if (resolvedTeacher) {
+      const unitActiveYearIds = new Set(
+        (db.academicYears || [])
+          .filter((ay) => ay.unitId === unitId && ay.status === 'Aktif')
+          .map((ay) => ay.id)
+      );
+      resolvedSchedule = (db.schedules || []).find(
+        (sch) =>
+          sch.unitId === unitId &&
+          sch.teacherId === resolvedTeacher!.id &&
+          sch.day === clock.dayName &&
+          (unitActiveYearIds.size === 0 || unitActiveYearIds.has(sch.academicYearId)) &&
+          clock.timeHHMM >= sch.startTime &&
+          clock.timeHHMM <= sch.endTime
+      );
+    }
+
+    const resolvedSubjectObj =
+      (resolvedSchedule
+        ? (db.subjects || []).find((s) => s.id === resolvedSchedule!.subjectId)
+        : undefined) ||
+      (body.subjectId
+        ? (db.subjects || []).find((s) => s.id === body.subjectId && s.unitId === unitId)
+        : undefined);
+
+    const subjectName =
+      String(body.subjectName || '').trim() ||
+      resolvedSubjectObj?.name ||
+      resolvedTeacher?.subject ||
+      'Kegiatan Belajar Mengajar';
+    const className =
+      String(body.className || '').trim() ||
+      resolvedSchedule?.className ||
+      student.gradeLevel ||
+      '-';
+
+    const waConfig = resolveUnitWaConfig(db, unitId);
+    const preventMins = waConfig.preventDuplicateMinutes;
+    if (!body.forceResend && preventMins > 0) {
+      const cutoffMs = Date.now() - preventMins * 60 * 1000;
+      const existingRecent = (db.attendanceLogs || []).find(
+        (log) =>
+          log.unitId === unitId &&
+          log.studentId === student.id &&
+          log.sessionDate === clock.sessionDate &&
+          log.subjectName.toLowerCase() === subjectName.toLowerCase() &&
+          new Date(log.scannedAt).getTime() >= cutoffMs
+      );
+      if (existingRecent) {
+        res.json({
+          ok: true,
+          duplicate: true,
+          record: existingRecent,
+          db: sanitizeDbForUser(db, user),
+        });
+        return;
+      }
+    }
+
+    const renderedMessage = renderWhatsAppTemplate(waConfig.messageTemplate, {
+      wali: student.guardianName || 'Orang Tua/Wali',
+      namaSiswa: student.fullName,
+      nis: student.nis,
+      unit: unit.name,
+      guru: teacherName,
+      mapel: subjectName,
+      kelas: className,
+      tanggal: clock.displayDate,
+      waktu: clock.timeHHMM,
+    });
+
+    let whatsappStatus: AttendanceRecord['whatsappStatus'] = 'Bot Nonaktif';
+    let whatsappTargetPhone: string | undefined = student.guardianPhone || undefined;
+    let whatsappError: string | undefined;
+
+    if (waConfig.enabled) {
+      const sendResult = await sendWhatsAppFromUnitBot(
+        waConfig.senderUnitId,
+        student.guardianPhone,
+        renderedMessage
+      );
+      if (sendResult.ok) {
+        whatsappStatus = 'Terkirim';
+        whatsappTargetPhone = sendResult.normalizedPhone;
+      } else if (!sendResult.normalizedPhone) {
+        whatsappStatus = 'Nomor Tidak Valid';
+        whatsappError = sendResult.error;
+      } else {
+        whatsappStatus = 'Gagal';
+        whatsappTargetPhone = sendResult.normalizedPhone;
+        whatsappError = sendResult.error;
+      }
+    }
+
+    const newRecord: AttendanceRecord = {
+      id: makeId('att'),
+      unitId,
+      studentId: student.id,
+      studentNis: student.nis,
+      studentName: student.fullName,
+      barcodeScanned: barcode,
+      teacherId: resolvedTeacher?.id,
+      teacherName,
+      subjectId: resolvedSubjectObj?.id,
+      subjectName,
+      scheduleId: resolvedSchedule?.id,
+      className,
+      sessionDate: clock.sessionDate,
+      scannedAt: new Date().toISOString(),
+      whatsappStatus,
+      whatsappTargetPhone,
+      whatsappSenderUnitId: waConfig.senderUnitId,
+      whatsappMessagePreview: renderedMessage,
+      whatsappError,
+    };
+
+    db.attendanceLogs = [newRecord, ...(db.attendanceLogs || [])].slice(0, 1500);
+    saveDb(db);
+    res.status(201).json({
+      ok: true,
+      duplicate: false,
+      record: newRecord,
+      db: sanitizeDbForUser(db, user),
+    });
+  });
+
+  app.post(
+    '/api/attendance/:id/resend-whatsapp',
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const user = req.user!;
+      const db = ensureDb();
+      const idx = (db.attendanceLogs || []).findIndex((r) => r.id === req.params.id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Catatan absensi tidak ditemukan.' });
+        return;
+      }
+      const existing = db.attendanceLogs![idx];
+      if (!canAccessUnit(user, existing.unitId)) {
+        res.status(403).json({ error: 'Akses ditolak untuk mengirim ulang pesan absensi unit lain.' });
+        return;
+      }
+
+      const student = db.students.find((s) => s.id === existing.studentId);
+      const unit = db.units.find((u) => u.id === existing.unitId);
+      const waConfig = resolveUnitWaConfig(db, existing.unitId);
+      const clock = getJakartaClockParts(new Date(existing.scannedAt));
+      const message =
+        existing.whatsappMessagePreview ||
+        renderWhatsAppTemplate(waConfig.messageTemplate, {
+          wali: student?.guardianName || 'Orang Tua/Wali',
+          namaSiswa: existing.studentName,
+          nis: existing.studentNis,
+          unit: unit?.name || existing.unitId,
+          guru: existing.teacherName,
+          mapel: existing.subjectName,
+          kelas: existing.className || '-',
+          tanggal: clock.displayDate,
+          waktu: clock.timeHHMM,
+        });
+
+      const phone = student?.guardianPhone || existing.whatsappTargetPhone || '';
+      const sendResult = await sendWhatsAppFromUnitBot(waConfig.senderUnitId, phone, message);
+
+      db.attendanceLogs![idx] = {
+        ...existing,
+        whatsappStatus: sendResult.ok
+          ? 'Terkirim'
+          : !sendResult.normalizedPhone
+            ? 'Nomor Tidak Valid'
+            : 'Gagal',
+        whatsappTargetPhone: sendResult.normalizedPhone || existing.whatsappTargetPhone,
+        whatsappSenderUnitId: waConfig.senderUnitId,
+        whatsappMessagePreview: message,
+        whatsappError: sendResult.ok ? undefined : sendResult.error,
+      };
+      saveDb(db);
+      res.json({
+        ok: sendResult.ok,
+        record: db.attendanceLogs![idx],
+        db: sanitizeDbForUser(db, user),
+      });
+    }
+  );
+
+  app.delete('/api/attendance/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({ error: 'Hanya pengurus unit atau yayasan yang dapat menghapus log absensi.' });
+      return;
+    }
+    const db = ensureDb();
+    const existing = (db.attendanceLogs || []).find((r) => r.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Catatan absensi tidak ditemukan.' });
+      return;
+    }
+    if (!canAccessUnit(user, existing.unitId)) {
+      res.status(403).json({ error: 'Akses ditolak untuk menghapus log absensi unit lain.' });
+      return;
+    }
+    db.attendanceLogs = (db.attendanceLogs || []).filter((r) => r.id !== req.params.id);
+    saveDb(db);
+    res.json(sanitizeDbForUser(db, user));
+  });
+
+  app.get('/api/whatsapp/:unitId/status', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const { unitId } = req.params;
+    if (!canAccessUnit(user, unitId)) {
+      res.status(403).json({ error: 'Akses ditolak untuk melihat status bot WhatsApp unit lain.' });
+      return;
+    }
+    const db = ensureDb();
+    const unitExists = db.units.some((u) => u.id === unitId);
+    if (!unitExists) {
+      res.status(404).json({ error: 'Unit tidak ditemukan.' });
+      return;
+    }
+    const allBots = getAllConnectedBotStatuses();
+    const status = getUnitBotStatus(unitId);
+    res.json({
+      status,
+      allBots,
+      unitLabels: db.units.map((u) => ({ id: u.id, code: u.code, name: u.name, category: u.category })),
+    });
+  });
+
+  app.put('/api/whatsapp/:unitId/config', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const { unitId } = req.params;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({
+        error: 'Hanya Pengurus Unit atau Pengurus Yayasan yang dapat mengatur bot WhatsApp unit.',
+      });
+      return;
+    }
+    if (!canAccessUnit(user, unitId)) {
+      res.status(403).json({ error: 'Akses ditolak untuk mengubah pengaturan WhatsApp unit lain.' });
+      return;
+    }
+    const db = ensureDb();
+    if (!db.units.some((u) => u.id === unitId)) {
+      res.status(404).json({ error: 'Unit tidak ditemukan.' });
+      return;
+    }
+    const body = req.body as Partial<WhatsAppUnitConfig>;
+    const senderUnitId = String(body.senderUnitId || unitId).trim();
+    if (!db.units.some((u) => u.id === senderUnitId)) {
+      res.status(400).json({ error: 'Unit pengirim pesan WhatsApp tidak ditemukan.' });
+      return;
+    }
+
+    const template = String(body.messageTemplate || DEFAULT_WHATSAPP_TEMPLATE).trim();
+    if (!template || template.length > 1500) {
+      res.status(400).json({ error: 'Template pesan WhatsApp wajib diisi (maksimal 1500 karakter).' });
+      return;
+    }
+
+    const nextCfg: WhatsAppUnitConfig = {
+      unitId,
+      enabled: Boolean(body.enabled),
+      senderUnitId,
+      messageTemplate: template,
+      preventDuplicateMinutes: Math.min(
+        480,
+        Math.max(0, Number.isFinite(Number(body.preventDuplicateMinutes)) ? Number(body.preventDuplicateMinutes) : 30)
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const list = db.whatsappUnitConfigs || [];
+    const idx = list.findIndex((c) => c.unitId === unitId);
+    if (idx === -1) {
+      list.push(nextCfg);
+    } else {
+      list[idx] = nextCfg;
+    }
+    db.whatsappUnitConfigs = list;
+    saveDb(db);
+    res.json({ config: nextCfg, db: sanitizeDbForUser(db, user) });
+  });
+
+  app.post('/api/whatsapp/:unitId/connect', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const { unitId } = req.params;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({
+        error: 'Hanya Pengurus Unit atau Pengurus Yayasan yang dapat menautkan WhatsApp Web unit.',
+      });
+      return;
+    }
+    if (!canAccessUnit(user, unitId)) {
+      res.status(403).json({ error: 'Akses ditolak untuk menghubungkan WhatsApp unit lain.' });
+      return;
+    }
+    const db = ensureDb();
+    if (!db.units.some((u) => u.id === unitId)) {
+      res.status(404).json({ error: 'Unit tidak ditemukan.' });
+      return;
+    }
+    const status = await connectUnitBot(unitId);
+    res.json({ status });
+  });
+
+  app.post('/api/whatsapp/:unitId/disconnect', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const { unitId } = req.params;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({
+        error: 'Hanya Pengurus Unit atau Pengurus Yayasan yang dapat memutuskan bot WhatsApp unit.',
+      });
+      return;
+    }
+    if (!canAccessUnit(user, unitId)) {
+      res.status(403).json({ error: 'Akses ditolak untuk memutuskan WhatsApp unit lain.' });
+      return;
+    }
+    const status = await disconnectUnitBot(unitId);
+    res.json({ status });
+  });
+
+  app.post('/api/whatsapp/:unitId/test', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const user = req.user!;
+    const { unitId } = req.params;
+    if (user.role !== 'PENGURUS_YAYASAN' && user.role !== 'PENGURUS_UNIT') {
+      res.status(403).json({
+        error: 'Hanya Pengurus Unit atau Pengurus Yayasan yang dapat menguji pengiriman WhatsApp.',
+      });
+      return;
+    }
+    if (!canAccessUnit(user, unitId)) {
+      res.status(403).json({ error: 'Akses ditolak untuk unit lain.' });
+      return;
+    }
+    const db = ensureDb();
+    const unit = db.units.find((u) => u.id === unitId);
+    if (!unit) {
+      res.status(404).json({ error: 'Unit tidak ditemukan.' });
+      return;
+    }
+    const body = req.body as { phone?: string; senderUnitId?: string; message?: string };
+    const phone = String(body.phone || '').trim();
+    const waConfig = resolveUnitWaConfig(db, unitId);
+    const senderUnitId =
+      body.senderUnitId && db.units.some((u) => u.id === body.senderUnitId)
+        ? body.senderUnitId
+        : waConfig.senderUnitId;
+
+    const testMessage =
+      String(body.message || '').trim() ||
+      `[Uji Coba Bot WhatsApp]\nPesan test dari *${unit.name}* (${db.foundation.name}). Koneksi WhatsApp Web berfungsi normal.`;
+
+    const result = await sendWhatsAppFromUnitBot(senderUnitId, phone, testMessage);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Gagal mengirim pesan uji coba.' });
+      return;
+    }
+    res.json({ ok: true, normalizedPhone: result.normalizedPhone });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -4710,6 +5394,8 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Yayasan Cendekia Nusantara server running on http://0.0.0.0:${PORT}`);
+    const bootDb = ensureDb();
+    restoreSavedWhatsAppSessions(bootDb.units.map((u) => u.id));
   });
 }
 

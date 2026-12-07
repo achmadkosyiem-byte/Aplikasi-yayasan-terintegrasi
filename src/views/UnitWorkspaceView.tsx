@@ -243,7 +243,7 @@ export function UnitWorkspaceView({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Data Guru &amp; Jabatan ({teachers.length})
+            Pendidik &amp; Tendik ({teachers.length})
           </button>
           {!readOnly && (
             <button
@@ -288,7 +288,7 @@ export function UnitWorkspaceView({
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Tambah Guru Unit</span>
+            <span>Tambah PTK Unit</span>
           </button>
         )}
         {!readOnly && subTab === 'finance' && (
@@ -503,10 +503,12 @@ export function UnitWorkspaceView({
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           {teachers.length === 0 ? (
             <div className="p-10 text-center">
-              <p className="text-sm font-medium text-slate-900">Belum ada data guru di unit ini</p>
+              <p className="text-sm font-medium text-slate-900">
+                Belum ada data pendidik &amp; tendik di unit ini
+              </p>
               <p className="text-xs text-slate-500 mt-1 mb-4">
-                Tambahkan guru yang mengajar di {unit.name} agar dapat disusun menjadi struktur unit
-                atau diberi jabatan tambahan.
+                Tambahkan pendidik (guru/ustadz) atau tenaga kependidikan (TU/staf) di {unit.name}{' '}
+                agar dapat disusun menjadi struktur unit atau diberi jabatan tambahan.
               </p>
               {!readOnly && (
                 <button
@@ -514,7 +516,7 @@ export function UnitWorkspaceView({
                   onClick={onAddTeacher}
                   className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
                 >
-                  Tambah Guru Pertama
+                  Tambah PTK Pertama
                 </button>
               )}
             </div>
@@ -523,8 +525,8 @@ export function UnitWorkspaceView({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs text-slate-500 font-medium">
-                    <th className="py-3 px-4">Nama Guru &amp; NIP</th>
-                    <th className="py-3 px-4">Mata Pelajaran / Bidang</th>
+                    <th className="py-3 px-4">Nama PTK &amp; NIP</th>
+                    <th className="py-3 px-4">Bidang Ajar / Tugas</th>
                     <th className="py-3 px-4">Jabatan di Struktur Unit</th>
                     {!readOnly && <th className="py-3 px-4 text-right">Penugasan &amp; Aksi</th>}
                   </tr>

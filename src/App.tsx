@@ -12,9 +12,11 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
+  Mail,
   Menu,
   Network,
   RefreshCw,
+  ScanBarcode,
   ShieldCheck,
   UserCheck,
   Users,
@@ -31,6 +33,10 @@ import {
   PpdbRegistrationSlipModal,
   PpdbRegistrationSlipSheet,
 } from './components/PpdbPrintComponents';
+import {
+  StudentIdCardModal,
+  StudentIdCardSheet,
+} from './components/StudentIdCardModal';
 import {
   AcademicYearModal,
   CalendarEventModal,
@@ -77,6 +83,7 @@ import type {
   UserRole,
 } from './types/foundation';
 import { AccountsView } from './views/AccountsView';
+import { AttendanceView } from './views/AttendanceView';
 import { CurriculumView, type CurriculumSubTab } from './views/CurriculumView';
 import { FinanceView } from './views/FinanceView';
 import { LoginView } from './views/LoginView';
@@ -105,6 +112,7 @@ type ActiveRoute =
   | { kind: 'curriculum' }
   | { kind: 'ppdb' }
   | { kind: 'students' }
+  | { kind: 'attendance' }
   | { kind: 'programs' }
   | { kind: 'finance' }
   | { kind: 'members' }
@@ -202,6 +210,10 @@ export default function App() {
   } | null>(null);
   const [printPpdbSlip, setPrintPpdbSlip] = useState<PpdbRegistration | null>(null);
   const [printPpdbReceipt, setPrintPpdbReceipt] = useState<PpdbRegistration | null>(null);
+  const [printCardsContext, setPrintCardsContext] = useState<{
+    students: StudentRecord[];
+    units: FoundationUnit[];
+  } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -472,7 +484,11 @@ export default function App() {
   };
 
   const handleSaveTeacher = async (
-    payload: Omit<TeacherRecord, 'id'> & { loginPassword?: string }
+    payload: Omit<TeacherRecord, 'id'> & {
+      loginPassword?: string;
+      loginRole?: UserRole;
+      loginUnitIds?: string[];
+    }
   ) => {
     setSaving(true);
     try {
@@ -487,7 +503,7 @@ export default function App() {
       void refreshTeacherLogins();
       void loadPublicSite();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menyimpan data guru.');
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan data pendidik & tendik.');
     } finally {
       setSaving(false);
     }
@@ -495,8 +511,9 @@ export default function App() {
 
   const handleSaveTeacherPassword = async (payload: {
     teacherId: string;
-    password: string;
+    password?: string;
     role?: UserRole;
+    unitIds?: string[];
   }) => {
     setSaving(true);
     try {
@@ -504,7 +521,7 @@ export default function App() {
       await refreshTeacherLogins();
       setModal(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menyimpan kata sandi login guru.');
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan login PTK.');
     } finally {
       setSaving(false);
     }
@@ -655,13 +672,35 @@ export default function App() {
     });
   };
 
+  const confirmDeleteAttendanceLog = (logId: string) => {
+    setModal({
+      type: 'confirm',
+      title: 'Hapus Catatan Absensi?',
+      message: 'Catatan scan kehadiran dan log pengiriman WhatsApp ini akan dihapus.',
+      confirmLabel: 'Hapus Catatan',
+      onConfirm: async () => {
+        setSaving(true);
+        try {
+          const updated = await api.deleteAttendanceLog(logId);
+          setDb(updated);
+          setModal(null);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Gagal menghapus catatan absensi.');
+          setModal(null);
+        } finally {
+          setSaving(false);
+        }
+      },
+    });
+  };
+
   const confirmDeleteTeacher = (teacherId: string) => {
     setModal({
       type: 'confirm',
-      title: 'Hapus Data Guru?',
+      title: 'Hapus Data Pendidik / Tendik?',
       message:
-        'Guru ini akan dihapus dari daftar pengajar unit. Jabatan struktural terkait juga dapat terpengaruh.',
-      confirmLabel: 'Hapus Guru',
+        'Personel ini akan dihapus dari daftar Pendidik & Tenaga Kependidikan unit. Jabatan struktural terkait juga dapat terpengaruh.',
+      confirmLabel: 'Hapus Data',
       onConfirm: async () => {
         setSaving(true);
         try {
@@ -671,7 +710,7 @@ export default function App() {
           void refreshTeacherLogins();
           void loadPublicSite();
         } catch (err) {
-          setError(err instanceof Error ? err.message : 'Gagal menghapus data guru.');
+          setError(err instanceof Error ? err.message : 'Gagal menghapus data pendidik & tendik.');
           setModal(null);
         } finally {
           setSaving(false);
@@ -1124,6 +1163,24 @@ export default function App() {
     showFullYayasanNav || !db
       ? db?.members || []
       : db.members.filter((m) => !currentRoleUnitId || m.unitId === currentRoleUnitId);
+  const scopedStudentsForRole =
+    showFullYayasanNav || !db
+      ? db?.students || []
+      : (db.students || []).filter((s) => {
+          if (!currentRoleUnitId) return false;
+          const stuUnits =
+            Array.isArray(s.unitIds) && s.unitIds.length > 0 ? s.unitIds : [s.unitId];
+          return stuUnits.includes(currentRoleUnitId);
+        });
+  const scopedPpdbRegistrationsForRole =
+    showFullYayasanNav || !db
+      ? db?.ppdbRegistrations || []
+      : (db.ppdbRegistrations || []).filter((reg) => {
+          if (!currentRoleUnitId) return false;
+          const regUnits =
+            Array.isArray(reg.unitIds) && reg.unitIds.length > 0 ? reg.unitIds : [reg.unitId];
+          return regUnits.includes(currentRoleUnitId);
+        });
 
   const getHeaderAction = () => {
     if (isTeacherUser || route.kind === 'teacher-home') {
@@ -1142,7 +1199,7 @@ export default function App() {
     }
     if (route.kind === 'teachers') {
       return {
-        label: '+ Tambah Guru',
+        label: '+ Tambah Pendidik / Tendik',
         onClick: () =>
           setModal({
             type: 'teacher',
@@ -1299,13 +1356,15 @@ export default function App() {
       case 'structure':
         return showFullYayasanNav ? 'Struktur Yayasan & Unit' : 'Struktur Unit Kerja';
       case 'teachers':
-        return 'Data Guru';
+        return 'Data Pendidik & Tenaga Kependidikan';
       case 'curriculum':
         return 'Kurikulum';
       case 'ppdb':
         return 'PPDB & Pendaftaran';
       case 'students':
         return 'Data Siswa';
+      case 'attendance':
+        return isTeacherUser ? 'Absensi Barcode Siswa' : 'Absensi & Bot WhatsApp';
       case 'programs':
         return 'Program Lintas Unit';
       case 'finance':
@@ -1313,7 +1372,7 @@ export default function App() {
       case 'members':
         return 'Data Pejabat & Pengurus';
       case 'accounts':
-        return isYayasanAdmin ? 'Akun & Pesan Website' : 'Pesan Masuk Unit';
+        return 'Pesan Masuk Website';
       case 'public':
         return 'Pengaturan Website & Profil Yayasan';
       case 'update':
@@ -1383,13 +1442,13 @@ export default function App() {
               { id: 'overview' as const, label: 'Ikhtisar Yayasan', icon: LayoutDashboard },
               { id: 'units' as const, label: 'Unit/Lembaga', icon: Building2 },
               { id: 'structure' as const, label: 'Struktur Yayasan & Unit', icon: Network },
-              { id: 'teachers' as const, label: 'Data Guru', icon: UserCheck },
+              { id: 'teachers' as const, label: 'Data Pendidik & Tendik', icon: UserCheck },
               { id: 'ppdb' as const, label: 'PPDB & Pendaftaran', icon: ClipboardCheck },
               { id: 'students' as const, label: 'Data Siswa', icon: GraduationCap },
+              { id: 'attendance' as const, label: 'Absensi & Bot WA', icon: ScanBarcode },
               { id: 'members' as const, label: 'Data Pejabat & Pengurus', icon: Users },
               { id: 'programs' as const, label: 'Program Lintas Unit', icon: FolderKanban },
               { id: 'finance' as const, label: 'Keuangan Konsolidasi', icon: Wallet },
-              { id: 'accounts' as const, label: 'Akun & Pesan Website', icon: ShieldCheck },
               { id: 'public' as const, label: 'Pengaturan Website', icon: Globe },
               { id: 'update' as const, label: 'Update Aplikasi', icon: RefreshCw },
             ].map((item) => {
@@ -1497,6 +1556,22 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => handleNavigate({ kind: 'attendance' })}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors text-left whitespace-nowrap ${
+                route.kind === 'attendance'
+                  ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                  : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 font-medium'
+              }`}
+            >
+              <ScanBarcode
+                className={`w-4 h-4 shrink-0 ${
+                  route.kind === 'attendance' ? 'text-emerald-800' : 'text-slate-400'
+                }`}
+              />
+              <span className="truncate">Absensi Barcode</span>
+            </button>
+            <button
+              type="button"
               onClick={() => handleNavigate({ kind: 'ppdb' })}
               className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors text-left whitespace-nowrap ${
                 route.kind === 'ppdb'
@@ -1552,14 +1627,15 @@ export default function App() {
             </button>
             {[
               { id: 'structure' as const, label: 'Struktur Unit Kerja', icon: Network },
-              { id: 'teachers' as const, label: 'Data Guru', icon: UserCheck },
+              { id: 'teachers' as const, label: 'Data Pendidik & Tendik', icon: UserCheck },
               ...(currentRoleUnit?.category === 'Formal'
                 ? [{ id: 'curriculum' as const, label: 'Kurikulum', icon: CalendarDays }]
                 : []),
               { id: 'ppdb' as const, label: 'PPDB & Pendaftaran', icon: ClipboardCheck },
               { id: 'students' as const, label: 'Data Siswa', icon: GraduationCap },
+              { id: 'attendance' as const, label: 'Absensi & Bot WA', icon: ScanBarcode },
               { id: 'members' as const, label: 'Data Pejabat & Pengurus', icon: Users },
-              { id: 'accounts' as const, label: 'Pesan Masuk Unit', icon: ShieldCheck },
+              { id: 'accounts' as const, label: 'Pesan Masuk Website', icon: Mail },
             ].map((item) => {
               const Icon = item.icon;
               const isActive = route.kind === item.id;
@@ -1645,7 +1721,9 @@ export default function App() {
     <>
       <div
         className={`min-h-screen flex bg-[#fbf9f4] text-slate-900 ${
-          printKaldikContext || printPpdbSlip || printPpdbReceipt ? 'print:hidden' : ''
+          printKaldikContext || printPpdbSlip || printPpdbReceipt || printCardsContext
+            ? 'print:hidden'
+            : ''
         }`}
       >
       {/* Desktop Sidebar */}
@@ -1941,10 +2019,18 @@ export default function App() {
 
               {route.kind === 'units' && (
                 <UnitsView
-                  units={db.units}
-                  programs={db.programs}
-                  transactions={db.transactions}
-                  students={db.students || []}
+                  units={scopedUnitsForRole}
+                  programs={
+                    showFullYayasanNav
+                      ? db.programs
+                      : db.programs.filter((p) => p.unitId === currentRoleUnitId)
+                  }
+                  transactions={
+                    showFullYayasanNav
+                      ? db.transactions
+                      : db.transactions.filter((t) => t.unitId === currentRoleUnitId)
+                  }
+                  students={scopedStudentsForRole}
                   canManageUnits={Boolean(showFullYayasanNav)}
                   onSelectUnit={handleSelectUnit}
                   onAddUnit={() => setModal({ type: 'unit', unit: null })}
@@ -1985,6 +2071,7 @@ export default function App() {
                   teachers={scopedTeachersForRole}
                   members={scopedMembersForRole}
                   teacherLogins={teacherLogins}
+                  currentUser={currentUser}
                   isYayasanAdmin={Boolean(showFullYayasanNav)}
                   onAddTeacher={(defaultUnitId) =>
                     setModal({
@@ -2014,6 +2101,7 @@ export default function App() {
                       : undefined
                   }
                   onSelectUnit={handleSelectUnit}
+                  onAccountChanged={() => void refreshTeacherLogins()}
                 />
               )}
 
@@ -2140,8 +2228,12 @@ export default function App() {
                 <PpdbView
                   units={scopedUnitsForRole}
                   allUnitLabels={publicSite?.units || db.units}
-                  ppdbConfigs={db.ppdbConfigs || []}
-                  ppdbRegistrations={db.ppdbRegistrations || []}
+                  ppdbConfigs={
+                    showFullYayasanNav
+                      ? db.ppdbConfigs || []
+                      : (db.ppdbConfigs || []).filter((cfg) => cfg.unitId === currentRoleUnitId)
+                  }
+                  ppdbRegistrations={scopedPpdbRegistrationsForRole}
                   teachers={scopedTeachersForRole}
                   members={scopedMembersForRole}
                   isYayasanAdmin={Boolean(showFullYayasanNav)}
@@ -2168,9 +2260,9 @@ export default function App() {
 
               {route.kind === 'students' && (
                 <StudentsView
-                  units={!showFullYayasanNav ? scopedUnitsForRole : db.units}
+                  units={scopedUnitsForRole}
                   allUnitLabels={publicSite?.units || db.units}
-                  students={db.students || []}
+                  students={scopedStudentsForRole}
                   readOnly={isTeacherUser}
                   onAddStudent={() =>
                     setModal({
@@ -2182,6 +2274,55 @@ export default function App() {
                   onEditStudent={(stu) => setModal({ type: 'student', student: stu })}
                   onDeleteStudent={confirmDeleteStudent}
                   onSelectUnit={handleSelectUnit}
+                  onPrintCards={(studentsToPrint) =>
+                    setPrintCardsContext({
+                      students: studentsToPrint,
+                      units: publicSite?.units || db.units,
+                    })
+                  }
+                />
+              )}
+
+              {route.kind === 'attendance' && (
+                <AttendanceView
+                  units={scopedUnitsForRole}
+                  allUnitLabels={publicSite?.units || db.units}
+                  teachers={scopedTeachersForRole}
+                  students={scopedStudentsForRole}
+                  subjects={
+                    showFullYayasanNav
+                      ? db.subjects || []
+                      : (db.subjects || []).filter((s) => s.unitId === currentRoleUnitId)
+                  }
+                  schedules={
+                    showFullYayasanNav
+                      ? db.schedules || []
+                      : (db.schedules || []).filter((sch) => sch.unitId === currentRoleUnitId)
+                  }
+                  attendanceLogs={
+                    showFullYayasanNav
+                      ? db.attendanceLogs || []
+                      : (db.attendanceLogs || []).filter((l) => l.unitId === currentRoleUnitId)
+                  }
+                  whatsappUnitConfigs={
+                    showFullYayasanNav
+                      ? db.whatsappUnitConfigs || []
+                      : (db.whatsappUnitConfigs || []).filter(
+                          (cfg) => cfg.unitId === currentRoleUnitId
+                        )
+                  }
+                  defaultUnitId={!showFullYayasanNav ? currentRoleUnitId : db.units[0]?.id}
+                  isTeacherMode={isTeacherUser}
+                  currentTeacher={currentTeacher}
+                  canManageWhatsAppBot={!isTeacherUser}
+                  onDbUpdated={(nextDb) => setDb(nextDb)}
+                  onDeleteLog={!isTeacherUser ? confirmDeleteAttendanceLog : undefined}
+                  onPrintUnitCards={(_, unitStudents) =>
+                    setPrintCardsContext({
+                      students: unitStudents,
+                      units: publicSite?.units || db.units,
+                    })
+                  }
                 />
               )}
 
@@ -2290,13 +2431,7 @@ export default function App() {
                 />
               )}
 
-              {route.kind === 'accounts' && (
-                <AccountsView
-                  currentUser={currentUser}
-                  units={db.units}
-                  teachers={db.teachers || []}
-                />
-              )}
+              {route.kind === 'accounts' && <AccountsView units={db.units} />}
 
               {route.kind === 'public' && showFullYayasanNav && (
                 <PublicPortalView
@@ -2373,6 +2508,7 @@ export default function App() {
           units={scopedUnitsForRole}
           initialTeacher={modal.teacher}
           defaultUnitId={modal.defaultUnitId}
+          canAssignRole={Boolean(showFullYayasanNav)}
           onClose={() => setModal(null)}
           onSubmit={handleSaveTeacher}
           saving={saving}
@@ -2482,6 +2618,7 @@ export default function App() {
           teacher={modal.teacher}
           loginSummary={modal.summary}
           canChangeRole={Boolean(isYayasanAdmin)}
+          units={db?.units || []}
           onClose={() => setModal(null)}
           onSubmit={handleSaveTeacherPassword}
           saving={saving}
@@ -2538,6 +2675,15 @@ export default function App() {
           onClose={() => setPrintPpdbReceipt(null)}
         />
       )}
+
+      {printCardsContext && db && (
+        <StudentIdCardModal
+          foundation={db.foundation}
+          students={printCardsContext.students}
+          units={printCardsContext.units}
+          onClose={() => setPrintCardsContext(null)}
+        />
+      )}
       </div>
 
       {printKaldikContext && db && (
@@ -2570,6 +2716,16 @@ export default function App() {
             foundation={db.foundation}
             registration={printPpdbReceipt}
             units={publicSite?.units || db.units}
+          />
+        </div>
+      )}
+
+      {printCardsContext && db && (
+        <div className="hidden print:block bg-white text-slate-900">
+          <StudentIdCardSheet
+            foundation={db.foundation}
+            students={printCardsContext.students}
+            units={printCardsContext.units}
           />
         </div>
       )}

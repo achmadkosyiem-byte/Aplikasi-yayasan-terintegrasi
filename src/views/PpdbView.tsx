@@ -853,8 +853,8 @@ export function PpdbView({
 
           {unitTeacherCandidates.length === 0 ? (
             <p className="text-xs text-slate-500 p-4 bg-stone-50 border border-stone-200 rounded-lg">
-              Belum ada guru aktif yang terdaftar pada {activeUnit.name}. Tambahkan guru di menu
-              Data Guru terlebih dahulu untuk memilih Panitia PPDB.
+              Belum ada pendidik/tendik aktif yang terdaftar pada {activeUnit.name}. Tambahkan di
+              menu Data Pendidik &amp; Tendik terlebih dahulu untuk memilih Panitia PPDB.
             </p>
           ) : (
             <div className="border border-slate-200 rounded-xl overflow-hidden">

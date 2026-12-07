@@ -18,6 +18,8 @@ export type StudentStatus = 'Aktif' | 'Lulus' | 'Cuti';
 
 export type TeacherStatus = 'Aktif' | 'Cuti' | 'Nonaktif';
 
+export type PersonnelCategory = 'Pendidik (Guru)' | 'Tenaga Kependidikan (TU / Staf)';
+
 export type StructureLevel =
   | 'Pembina'
   | 'Pengawas'
@@ -64,6 +66,7 @@ export interface TeacherLoginSummary {
   hasAccount: boolean;
   accountId?: string;
   accountRole?: UserRole;
+  accountUnitIds?: string[];
 }
 
 export interface PublicInquiry {
@@ -161,6 +164,7 @@ export interface TeacherRecord {
   nip: string;
   fullName: string;
   unitId: string;
+  personnelCategory?: PersonnelCategory;
   subject: string;
   education?: string;
   email: string;
@@ -486,6 +490,63 @@ export interface PublicPpdbSlipSummary {
   createdAt: string;
 }
 
+export type WhatsAppDeliveryStatus =
+  | 'Terkirim'
+  | 'Bot Nonaktif'
+  | 'Nomor Tidak Valid'
+  | 'Gagal';
+
+export type WhatsAppConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'qr_ready'
+  | 'connected'
+  | 'logged_out';
+
+export const DEFAULT_WHATSAPP_TEMPLATE =
+  "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}";
+
+export interface AttendanceRecord {
+  id: string;
+  unitId: string;
+  studentId: string;
+  studentNis: string;
+  studentName: string;
+  barcodeScanned: string;
+  teacherId?: string;
+  teacherName: string;
+  subjectId?: string;
+  subjectName: string;
+  scheduleId?: string;
+  className?: string;
+  sessionDate: string;
+  scannedAt: string;
+  whatsappStatus: WhatsAppDeliveryStatus;
+  whatsappTargetPhone?: string;
+  whatsappSenderUnitId?: string;
+  whatsappMessagePreview?: string;
+  whatsappError?: string;
+}
+
+export interface WhatsAppUnitConfig {
+  unitId: string;
+  enabled: boolean;
+  senderUnitId: string;
+  messageTemplate: string;
+  preventDuplicateMinutes: number;
+  updatedAt?: string;
+}
+
+export interface WhatsAppRuntimeStatus {
+  unitId: string;
+  state: WhatsAppConnectionState;
+  connectedPhone?: string;
+  connectedName?: string;
+  qrDataUrl?: string | null;
+  lastError?: string | null;
+  updatedAt: string;
+}
+
 export interface FoundationDatabase {
   foundation: FoundationInfo;
   units: FoundationUnit[];
@@ -502,6 +563,8 @@ export interface FoundationDatabase {
   calendarEvents: AcademicCalendarEvent[];
   ppdbConfigs: PpdbUnitConfig[];
   ppdbRegistrations: PpdbRegistration[];
+  attendanceLogs?: AttendanceRecord[];
+  whatsappUnitConfigs?: WhatsAppUnitConfig[];
 }
 
 export interface PublicPpdbUnitSummary {

@@ -1,0 +1,11 @@
+{
+  "repoUrl": "",
+  "owner": "",
+  "repo": "",
+  "branch": "main",
+  "autoBuildAfterUpdate": true,
+  "localCommitSha": null,
+  "lastCheckedAt": null,
+  "lastRemoteCommit": null,
+  "history": []
+}

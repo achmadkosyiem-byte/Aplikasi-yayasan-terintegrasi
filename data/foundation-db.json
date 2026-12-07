@@ -2064,5 +2064,64 @@
       ],
       "enrolledUnitIds": []
     }
+  ],
+  "attendanceLogs": [],
+  "whatsappUnitConfigs": [
+    {
+      "unitId": "unit-formal-mi",
+      "enabled": false,
+      "senderUnitId": "unit-formal-mi",
+      "messageTemplate": "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}",
+      "preventDuplicateMinutes": 30
+    },
+    {
+      "unitId": "unit-formal-mts",
+      "enabled": false,
+      "senderUnitId": "unit-formal-mts",
+      "messageTemplate": "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}",
+      "preventDuplicateMinutes": 30
+    },
+    {
+      "unitId": "unit-formal-ma",
+      "enabled": false,
+      "senderUnitId": "unit-formal-ma",
+      "messageTemplate": "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}",
+      "preventDuplicateMinutes": 30
+    },
+    {
+      "unitId": "unit-nonformal-tpq",
+      "enabled": false,
+      "senderUnitId": "unit-nonformal-tpq",
+      "messageTemplate": "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}",
+      "preventDuplicateMinutes": 30
+    },
+    {
+      "unitId": "unit-nonformal-wustha",
+      "enabled": false,
+      "senderUnitId": "unit-nonformal-wustha",
+      "messageTemplate": "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}",
+      "preventDuplicateMinutes": 30
+    },
+    {
+      "unitId": "unit-nonformal-pkbm",
+      "enabled": false,
+      "senderUnitId": "unit-nonformal-pkbm",
+      "messageTemplate": "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}",
+      "preventDuplicateMinutes": 30
+    },
+    {
+      "unitId": "unit-extrakurikuler",
+      "enabled": false,
+      "senderUnitId": "unit-extrakurikuler",
+      "messageTemplate": "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}",
+      "preventDuplicateMinutes": 30
+    },
+    {
+      "unitId": "unit-organisasi",
+      "enabled": false,
+      "senderUnitId": "unit-organisasi",
+      "messageTemplate": "Assalamu'alaikum Wr. Wb.\n\nYth. Bapak/Ibu *{wali}*,\nKami menginformasikan bahwa ananda *{nama_siswa}* (NIS: {nis}) telah melakukan scan kehadiran dan sedang mengikuti jam pelajaran *{mapel}* bersama guru pengajar *{guru}* di *{unit}* ({kelas}) pada {tanggal} pukul {waktu} WIB.\n\nTerima kasih atas perhatian dan kerja sama Bapak/Ibu.\n— Sistem Absensi {unit}",
+      "preventDuplicateMinutes": 30
+    }
   ]
 }

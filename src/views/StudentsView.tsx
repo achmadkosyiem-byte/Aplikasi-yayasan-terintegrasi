@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, Edit3, GraduationCap, Plus, Search, Trash2, Users } from 'lucide-react';
+import { CreditCard, Download, Edit3, GraduationCap, Plus, Search, Trash2, Users } from 'lucide-react';
 import { formatNumberID } from '../lib/format';
 import type {
   FoundationUnit,
@@ -17,6 +17,7 @@ interface StudentsViewProps {
   onEditStudent: (student: StudentRecord) => void;
   onDeleteStudent: (id: string) => void;
   onSelectUnit: (unitId: string) => void;
+  onPrintCards?: (students: StudentRecord[]) => void;
 }
 
 function getStudentUnitIds(student: StudentRecord): string[] {
@@ -36,6 +37,7 @@ export function StudentsView({
   onEditStudent,
   onDeleteStudent,
   onSelectUnit,
+  onPrintCards,
 }: StudentsViewProps) {
   const [unitFilter, setUnitFilter] = useState<string>('ALL');
   const [scholarshipFilter, setScholarshipFilter] = useState<'ALL' | ScholarshipStatus>('ALL');
@@ -54,9 +56,15 @@ export function StudentsView({
     return new Map(source.map((u) => [u.id, u]));
   }, [allUnitLabels, units]);
 
+  const accessibleStudents = useMemo(() => {
+    return students.filter((s) =>
+      getStudentUnitIds(s).some((uid) => accessibleUnitSet.has(uid))
+    );
+  }, [students, accessibleUnitSet]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return students.filter((s) => {
+    return accessibleStudents.filter((s) => {
       const stuUnitIds = getStudentUnitIds(s);
       if (unitFilter !== 'ALL' && !stuUnitIds.includes(unitFilter)) return false;
       if (scholarshipFilter !== 'ALL' && s.scholarshipStatus !== scholarshipFilter) return false;
@@ -75,14 +83,17 @@ export function StudentsView({
       }
       return true;
     });
-  }, [students, unitFilter, scholarshipFilter, statusFilter, query, unitMap]);
+  }, [accessibleStudents, unitFilter, scholarshipFilter, statusFilter, query, unitMap]);
 
-  const activeCount = students.filter((s) => s.status === 'Aktif').length;
-  const fullScholarshipCount = students.filter(
+  const activeCount = accessibleStudents.filter((s) => s.status === 'Aktif').length;
+  const fullScholarshipCount = accessibleStudents.filter(
     (s) => s.scholarshipStatus === 'Beasiswa Penuh'
   ).length;
-  const partialScholarshipCount = students.filter(
+  const partialScholarshipCount = accessibleStudents.filter(
     (s) => s.scholarshipStatus === 'Subsidi Sebagian'
+  ).length;
+  const regularCount = accessibleStudents.filter(
+    (s) => s.scholarshipStatus === 'Reguler'
   ).length;
 
   const handleExportCSV = () => {
@@ -134,11 +145,23 @@ export function StudentsView({
             Data Siswa & Peserta Didik
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Buku induk siswa terdaftar, jenjang pendidikan, data wali, dan status beasiswa per unit.
+            {units.length === 1
+              ? `Buku induk siswa terdaftar khusus pada unit ${units[0].name}.`
+              : 'Buku induk siswa terdaftar, jenjang pendidikan, data wali, dan status beasiswa per unit.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onPrintCards && filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onPrintCards(filtered)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap"
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>Cetak Kartu Barcode ({filtered.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCSV}
@@ -168,7 +191,7 @@ export function StudentsView({
             <GraduationCap className="w-4 h-4 text-slate-400" />
           </div>
           <p className="text-xl font-semibold text-slate-900 mt-1.5 tabular-nums">
-            {formatNumberID(students.length)} Siswa
+            {formatNumberID(accessibleStudents.length)} Siswa
           </p>
           <p className="text-xs text-slate-500 mt-1">{activeCount} berstatus aktif belajar</p>
         </div>
@@ -195,10 +218,7 @@ export function StudentsView({
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <span className="text-xs font-medium text-slate-500 block">Siswa Reguler</span>
           <p className="text-xl font-semibold text-slate-900 mt-1.5 tabular-nums">
-            {formatNumberID(
-              students.filter((s) => s.scholarshipStatus === 'Reguler').length
-            )}{' '}
-            Siswa
+            {formatNumberID(regularCount)} Siswa
           </p>
           <p className="text-xs text-slate-500 mt-1">Pembiayaan mandiri keluarga</p>
         </div>
@@ -296,7 +316,7 @@ export function StudentsView({
                   <th className="py-3 px-4">Kategori Biaya</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Angkatan</th>
-                  {!readOnly && <th className="py-3 px-4 text-right">Aksi</th>}
+                  {(!readOnly || onPrintCards) && <th className="py-3 px-4 text-right">Aksi</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
@@ -367,24 +387,39 @@ export function StudentsView({
                       <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-600 tabular-nums">
                         {stu.enrollmentYear}
                       </td>
-                      {!readOnly && (
+                      {(!readOnly || onPrintCards) && (
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => onEditStudent(stu)}
-                            className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
-                            aria-label={`Ubah data ${stu.fullName}`}
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteStudent(stu.id)}
-                            className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
-                            aria-label={`Hapus data ${stu.fullName}`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {onPrintCards && (
+                            <button
+                              type="button"
+                              onClick={() => onPrintCards([stu])}
+                              className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
+                              aria-label={`Kartu barcode ${stu.fullName}`}
+                              title="Kartu Identitas Barcode"
+                            >
+                              <CreditCard className="w-4 h-4" />
+                            </button>
+                          )}
+                          {!readOnly && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onEditStudent(stu)}
+                                className="p-1.5 text-slate-400 hover:text-emerald-800 rounded-lg transition-colors"
+                                aria-label={`Ubah data ${stu.fullName}`}
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteStudent(stu.id)}
+                                className="p-1.5 text-slate-400 hover:text-rose-700 rounded-lg transition-colors"
+                                aria-label={`Hapus data ${stu.fullName}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </td>
                       )}
                     </tr>
