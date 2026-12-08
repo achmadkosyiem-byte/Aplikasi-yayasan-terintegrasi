@@ -25,6 +25,9 @@ import type {
   ScheduleEntry,
   StudentRecord,
   SubjectRecord,
+  SystemBackupPreview,
+  SystemBackupSnapshotItem,
+  SystemRestoreResult,
   TeacherLoginSummary,
   TeacherRecord,
   UnitMember,
@@ -600,6 +603,137 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload || {}),
     });
+  },
+
+  getSystemBackups(): Promise<SystemBackupSnapshotItem[]> {
+    return request<SystemBackupSnapshotItem[]>('/api/system/backups');
+  },
+
+  createSystemBackup(label?: string): Promise<SystemBackupSnapshotItem> {
+    return request<SystemBackupSnapshotItem>('/api/system/backups', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    });
+  },
+
+  async downloadSystemBackupBlob(
+    fileName?: string
+  ): Promise<{ blob: Blob; fileName: string }> {
+    const headers: Record<string, string> = {};
+    if (inMemoryToken) {
+      headers['Authorization'] = `Bearer ${inMemoryToken}`;
+    }
+    const url = fileName
+      ? `/api/system/backups/${encodeURIComponent(fileName)}/download`
+      : '/api/system/backup/download';
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      let message = `Gagal mengunduh file backup (HTTP ${res.status}).`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) message = err.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(message);
+    }
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+    const resolvedName =
+      fileName ||
+      (match?.[1] ? decodeURIComponent(match[1]) : 'yayasan-backup.ycnbackup.gz');
+    const blob = await res.blob();
+    return { blob, fileName: resolvedName };
+  },
+
+  deleteSystemBackup(fileName: string): Promise<{ ok: boolean }> {
+    return request(`/api/system/backups/${encodeURIComponent(fileName)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async previewRestoreFile(file: File): Promise<SystemBackupPreview> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/octet-stream',
+    };
+    if (inMemoryToken) {
+      headers['Authorization'] = `Bearer ${inMemoryToken}`;
+    }
+    const body = await file.arrayBuffer();
+    const res = await fetch('/api/system/restore/preview', {
+      method: 'POST',
+      headers,
+      body,
+    });
+    if (!res.ok) {
+      let message = `File backup tidak valid (HTTP ${res.status}).`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) message = err.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(message);
+    }
+    return res.json() as Promise<SystemBackupPreview>;
+  },
+
+  async restoreFromFile(
+    file: File,
+    options: {
+      restoreAuthAccounts: boolean;
+      restoreInquiries: boolean;
+      restoreUpdateConfig: boolean;
+    }
+  ): Promise<SystemRestoreResult> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/octet-stream',
+    };
+    if (inMemoryToken) {
+      headers['Authorization'] = `Bearer ${inMemoryToken}`;
+    }
+    const params = new URLSearchParams({
+      restoreAuthAccounts: options.restoreAuthAccounts ? '1' : '0',
+      restoreInquiries: options.restoreInquiries ? '1' : '0',
+      restoreUpdateConfig: options.restoreUpdateConfig ? '1' : '0',
+    });
+    const body = await file.arrayBuffer();
+    const res = await fetch(`/api/system/restore?${params.toString()}`, {
+      method: 'POST',
+      headers,
+      body,
+    });
+    if (!res.ok) {
+      let message =
+        res.status === 413
+          ? 'Ukuran file backup terlalu besar (maksimal 50 MB).'
+          : `Gagal memulihkan data dari backup (HTTP ${res.status}).`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) message = err.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(message);
+    }
+    return res.json() as Promise<SystemRestoreResult>;
+  },
+
+  restoreFromSnapshot(
+    fileName: string,
+    options: {
+      restoreAuthAccounts: boolean;
+      restoreInquiries: boolean;
+      restoreUpdateConfig: boolean;
+    }
+  ): Promise<SystemRestoreResult> {
+    return request<SystemRestoreResult>(
+      `/api/system/backups/${encodeURIComponent(fileName)}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify(options),
+      }
+    );
   },
 
   updatePpdbConfig(

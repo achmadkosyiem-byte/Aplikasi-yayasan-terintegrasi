@@ -650,3 +650,47 @@ export interface AppUpdateStatus {
   history: UpdateHistoryEntry[];
 }
 
+export interface SystemBackupSnapshotItem {
+  fileName: string;
+  label: string;
+  kind: 'manual' | 'pre-update' | 'pre-restore';
+  createdAt: string;
+  createdBy: string;
+  sizeBytes: number;
+  foundationName: string;
+  unitsCount: number;
+  teachersCount: number;
+  studentsCount: number;
+  ppdbCount: number;
+  accountsCount: number;
+  ppdbFilesCount: number;
+}
+
+export interface SystemBackupPreview {
+  format: string;
+  exportedAt: string;
+  exportedBy: string;
+  appVersion: string;
+  checksumValid: boolean;
+  foundationName: string;
+  unitsCount: number;
+  programsCount: number;
+  transactionsCount: number;
+  teachersCount: number;
+  studentsCount: number;
+  ppdbCount: number;
+  attendanceCount: number;
+  accountsCount: number;
+  inquiriesCount: number;
+  ppdbFilesCount: number;
+}
+
+export interface SystemRestoreResult {
+  ok: boolean;
+  restoredAt: string;
+  safetySnapshotFileName: string;
+  summary: SystemBackupPreview;
+  restoredAuthAccounts: boolean;
+  restoredInquiries: boolean;
+  restoredUpdateConfig: boolean;
+}

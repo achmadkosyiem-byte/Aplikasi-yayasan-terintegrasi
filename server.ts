@@ -7,6 +7,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
+import zlib from 'zlib';
 import { createServer as createViteServer } from 'vite';
 import {
   getDistricts,
@@ -60,6 +61,9 @@ import type {
   StructureLevel,
   StudentRecord,
   SubjectRecord,
+  SystemBackupPreview,
+  SystemBackupSnapshotItem,
+  SystemRestoreResult,
   TeacherLoginSummary,
   TeacherRecord,
   UnitCategory,
@@ -124,6 +128,13 @@ const AUTH_FILE = path.join(DATA_DIR, 'auth-store.json');
 const INQUIRY_FILE = path.join(DATA_DIR, 'inquiries.json');
 const UPDATE_CONFIG_FILE = path.join(DATA_DIR, 'update-config.json');
 const PPDB_UPLOAD_DIR = path.resolve(DATA_DIR, 'uploads', 'ppdb');
+const BACKUPS_DIR = path.resolve(DATA_DIR, 'backups');
+const BACKUP_FORMAT = 'ycn-backup-v1';
+const MAX_SERVER_BACKUPS = 12;
+const MAX_RESTORE_ARCHIVE_BYTES = 50 * 1024 * 1024;
+const MAX_RESTORE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
+const MAX_RESTORE_PPDB_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_RESTORE_PPDB_FILES_COUNT = 500;
 
 const ALLOWED_PPDB_DOC_TYPES: PpdbDocumentType[] = [
   'Kartu Keluarga (KK)',
@@ -703,6 +714,423 @@ function saveUpdateConfig(cfg: StoredUpdateConfig): void {
     JSON.stringify({ ...cfg, history: cfg.history.slice(0, 15) }, null, 2),
     'utf-8'
   );
+}
+
+interface BackupPpdbFileEntry {
+  storedName: string;
+  dataBase64: string;
+}
+
+interface BackupPayloadBody {
+  foundationDb: FoundationDatabase;
+  authStore: AuthStore;
+  inquiries: PublicInquiry[];
+  updateConfig: StoredUpdateConfig;
+  ppdbFiles: BackupPpdbFileEntry[];
+}
+
+interface BackupEnvelope {
+  format: string;
+  kind: 'manual' | 'pre-update' | 'pre-restore';
+  label: string;
+  exportedAt: string;
+  exportedBy: string;
+  appVersion: string;
+  checksum: string;
+  payload: BackupPayloadBody;
+}
+
+function readLocalAppVersion(): string {
+  try {
+    const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8');
+    const pkg = JSON.parse(pkgRaw) as { version?: string };
+    return pkg.version || '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function resolveBackupFilePath(fileName: string): string | null {
+  if (!fileName || !/^ycn-backup-[a-zA-Z0-9_-]+\.json\.gz$/.test(fileName)) {
+    return null;
+  }
+  const resolved = path.resolve(BACKUPS_DIR, fileName);
+  if (!resolved.startsWith(BACKUPS_DIR + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+
+function collectPpdbUploadFiles(): BackupPpdbFileEntry[] {
+  if (!fs.existsSync(PPDB_UPLOAD_DIR)) return [];
+  const entries = fs.readdirSync(PPDB_UPLOAD_DIR, { withFileTypes: true });
+  const files: BackupPpdbFileEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    if (!/^[a-zA-Z0-9._-]+$/.test(entry.name)) continue;
+    const resolved = resolvePpdbUploadPath(entry.name);
+    if (!resolved) continue;
+    try {
+      const stat = fs.statSync(resolved);
+      if (!stat.isFile() || stat.size > MAX_RESTORE_PPDB_FILE_BYTES) continue;
+      const buf = fs.readFileSync(resolved);
+      files.push({
+        storedName: entry.name,
+        dataBase64: buf.toString('base64'),
+      });
+    } catch {
+      // skip unreadable file
+    }
+  }
+  return files;
+}
+
+function buildBackupBuffer(meta: {
+  exportedBy: string;
+  label?: string;
+  kind?: 'manual' | 'pre-update' | 'pre-restore';
+}): { gzipBuffer: Buffer; envelope: BackupEnvelope } {
+  const db = ensureDb();
+  const authStore = ensureAuthStore();
+  const inquiries = ensureInquiries();
+  const updateConfig = ensureUpdateConfig();
+  const ppdbFiles = collectPpdbUploadFiles();
+
+  const payload: BackupPayloadBody = {
+    foundationDb: db,
+    authStore,
+    inquiries,
+    updateConfig,
+    ppdbFiles,
+  };
+
+  const checksum = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(payload))
+    .digest('hex');
+
+  const envelope: BackupEnvelope = {
+    format: BACKUP_FORMAT,
+    kind: meta.kind || 'manual',
+    label: (meta.label || '').trim() || 'Backup Manual Yayasan',
+    exportedAt: new Date().toISOString(),
+    exportedBy: meta.exportedBy,
+    appVersion: readLocalAppVersion(),
+    checksum,
+    payload,
+  };
+
+  const jsonBuf = Buffer.from(JSON.stringify(envelope), 'utf-8');
+  const gzipBuffer = zlib.gzipSync(jsonBuf, { level: 6 });
+  return { gzipBuffer, envelope };
+}
+
+function summarizeBackupEnvelope(
+  envelope: BackupEnvelope,
+  checksumValid: boolean
+): SystemBackupPreview {
+  const db = envelope.payload.foundationDb;
+  const authAccounts = Array.isArray(envelope.payload.authStore?.accounts)
+    ? envelope.payload.authStore.accounts.length
+    : 0;
+  const inquiriesCount = Array.isArray(envelope.payload.inquiries)
+    ? envelope.payload.inquiries.length
+    : 0;
+  const ppdbFilesCount = Array.isArray(envelope.payload.ppdbFiles)
+    ? envelope.payload.ppdbFiles.length
+    : 0;
+  return {
+    format: envelope.format,
+    exportedAt: envelope.exportedAt,
+    exportedBy: envelope.exportedBy,
+    appVersion: envelope.appVersion || '0.0.0',
+    checksumValid,
+    foundationName: db.foundation?.name || 'Yayasan',
+    unitsCount: Array.isArray(db.units) ? db.units.length : 0,
+    programsCount: Array.isArray(db.programs) ? db.programs.length : 0,
+    transactionsCount: Array.isArray(db.transactions) ? db.transactions.length : 0,
+    teachersCount: Array.isArray(db.teachers) ? db.teachers.length : 0,
+    studentsCount: Array.isArray(db.students) ? db.students.length : 0,
+    ppdbCount: Array.isArray(db.ppdbRegistrations) ? db.ppdbRegistrations.length : 0,
+    attendanceCount: Array.isArray(db.attendanceLogs) ? db.attendanceLogs.length : 0,
+    accountsCount: authAccounts,
+    inquiriesCount,
+    ppdbFilesCount,
+  };
+}
+
+function createServerBackupSnapshot(meta: {
+  createdBy: string;
+  label?: string;
+  kind?: 'manual' | 'pre-update' | 'pre-restore';
+}): SystemBackupSnapshotItem {
+  ensureDir();
+  if (!fs.existsSync(BACKUPS_DIR)) {
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  }
+  const kind = meta.kind || 'manual';
+  const now = new Date();
+  const stamp = [
+    now.getUTCFullYear(),
+    String(now.getUTCMonth() + 1).padStart(2, '0'),
+    String(now.getUTCDate()).padStart(2, '0'),
+    '-',
+    String(now.getUTCHours()).padStart(2, '0'),
+    String(now.getUTCMinutes()).padStart(2, '0'),
+    String(now.getUTCSeconds()).padStart(2, '0'),
+  ].join('');
+  const rand = crypto.randomBytes(3).toString('hex');
+  const fileName = `ycn-backup-${kind}-${stamp}-${rand}.json.gz`;
+  const targetPath = resolveBackupFilePath(fileName);
+  if (!targetPath) {
+    throw new Error('Nama berkas snapshot backup tidak valid.');
+  }
+
+  const { gzipBuffer, envelope } = buildBackupBuffer({
+    exportedBy: meta.createdBy,
+    label: meta.label,
+    kind: meta.kind,
+  });
+  fs.writeFileSync(targetPath, gzipBuffer);
+
+  // Prune old snapshots beyond MAX_SERVER_BACKUPS
+  try {
+    const allFiles = fs
+      .readdirSync(BACKUPS_DIR)
+      .filter((name) => Boolean(resolveBackupFilePath(name)))
+      .map((name) => {
+        const fp = path.join(BACKUPS_DIR, name);
+        const st = fs.statSync(fp);
+        return { name, fp, mtimeMs: st.mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const stale of allFiles.slice(MAX_SERVER_BACKUPS)) {
+      fs.unlinkSync(stale.fp);
+    }
+  } catch {
+    // ignore pruning errors
+  }
+
+  const summary = summarizeBackupEnvelope(envelope, true);
+  return {
+    fileName,
+    label: envelope.label,
+    kind: envelope.kind,
+    createdAt: envelope.exportedAt,
+    createdBy: envelope.exportedBy,
+    sizeBytes: gzipBuffer.length,
+    foundationName: summary.foundationName,
+    unitsCount: summary.unitsCount,
+    teachersCount: summary.teachersCount,
+    studentsCount: summary.studentsCount,
+    ppdbCount: summary.ppdbCount,
+    accountsCount: summary.accountsCount,
+    ppdbFilesCount: summary.ppdbFilesCount,
+  };
+}
+
+function parseAndValidateBackupBuffer(rawBuf: Buffer): {
+  envelope: BackupEnvelope;
+  preview: SystemBackupPreview;
+} {
+  if (!Buffer.isBuffer(rawBuf) || rawBuf.length === 0) {
+    throw new Error('Berkas backup kosong atau tidak terbaca.');
+  }
+  if (rawBuf.length > MAX_RESTORE_ARCHIVE_BYTES) {
+    throw new Error('Ukuran berkas backup melebihi batas maksimal 50 MB.');
+  }
+
+  let jsonText: string;
+  const isGzip = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b;
+  try {
+    if (isGzip) {
+      const uncompressed = zlib.gunzipSync(rawBuf, {
+        maxOutputLength: MAX_RESTORE_UNCOMPRESSED_BYTES,
+      });
+      jsonText = uncompressed.toString('utf-8');
+    } else {
+      jsonText = rawBuf.toString('utf-8');
+    }
+  } catch {
+    throw new Error('Berkas backup gagal didekompresi. Pastikan berkas tidak rusak.');
+  }
+
+  let parsed: BackupEnvelope;
+  try {
+    parsed = JSON.parse(jsonText) as BackupEnvelope;
+  } catch {
+    throw new Error('Format berkas backup bukan JSON / arsip backup yayasan yang valid.');
+  }
+
+  if (!parsed || parsed.format !== BACKUP_FORMAT || !parsed.payload || typeof parsed.payload !== 'object') {
+    throw new Error('Format berkas backup tidak dikenali (wajib format backup aplikasi yayasan).');
+  }
+
+  const db = parsed.payload.foundationDb;
+  if (
+    !db ||
+    typeof db !== 'object' ||
+    !db.foundation ||
+    typeof db.foundation.name !== 'string' ||
+    !Array.isArray(db.units)
+  ) {
+    throw new Error('Struktur data yayasan di dalam berkas backup tidak lengkap atau rusak.');
+  }
+
+  let checksumValid = false;
+  if (typeof parsed.checksum === 'string' && parsed.checksum.trim().length > 0) {
+    const actualChecksum = crypto
+      .createHash('sha256')
+      .update(JSON.stringify(parsed.payload))
+      .digest('hex');
+    if (actualChecksum !== parsed.checksum.trim()) {
+      throw new Error('Verifikasi checksum berkas backup gagal — berkas mungkin rusak atau telah diubah.');
+    }
+    checksumValid = true;
+  }
+
+  if (parsed.payload.authStore !== undefined) {
+    if (!Array.isArray(parsed.payload.authStore.accounts)) {
+      throw new Error('Struktur data akun pengguna pada berkas backup tidak valid.');
+    }
+    for (const acc of parsed.payload.authStore.accounts) {
+      if (
+        !acc ||
+        typeof acc.id !== 'string' ||
+        typeof acc.email !== 'string' ||
+        typeof acc.role !== 'string' ||
+        typeof acc.passwordSalt !== 'string' ||
+        typeof acc.passwordHash !== 'string'
+      ) {
+        throw new Error('Terdapat entri akun pengguna yang tidak valid di dalam berkas backup.');
+      }
+    }
+  }
+
+  if (parsed.payload.ppdbFiles !== undefined) {
+    if (!Array.isArray(parsed.payload.ppdbFiles)) {
+      throw new Error('Struktur lampiran berkas PPDB pada backup tidak valid.');
+    }
+    if (parsed.payload.ppdbFiles.length > MAX_RESTORE_PPDB_FILES_COUNT) {
+      throw new Error('Jumlah lampiran PPDB dalam backup melebihi batas yang diizinkan.');
+    }
+    for (const f of parsed.payload.ppdbFiles) {
+      if (
+        !f ||
+        typeof f.storedName !== 'string' ||
+        !/^[a-zA-Z0-9._-]+$/.test(f.storedName) ||
+        typeof f.dataBase64 !== 'string'
+      ) {
+        throw new Error('Terdapat nama berkas lampiran PPDB yang tidak aman/valid di dalam backup.');
+      }
+      const decoded = Buffer.from(f.dataBase64, 'base64');
+      if (decoded.length > MAX_RESTORE_PPDB_FILE_BYTES) {
+        throw new Error(`Lampiran ${f.storedName} melebihi batas ukuran 5 MB.`);
+      }
+    }
+  }
+
+  const preview = summarizeBackupEnvelope(parsed, checksumValid);
+  return { envelope: parsed, preview };
+}
+
+function listServerBackupSnapshots(): SystemBackupSnapshotItem[] {
+  ensureDir();
+  if (!fs.existsSync(BACKUPS_DIR)) return [];
+  const entries = fs.readdirSync(BACKUPS_DIR, { withFileTypes: true });
+  const items: SystemBackupSnapshotItem[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const resolved = resolveBackupFilePath(entry.name);
+    if (!resolved) continue;
+    try {
+      const buf = fs.readFileSync(resolved);
+      const { envelope, preview } = parseAndValidateBackupBuffer(buf);
+      items.push({
+        fileName: entry.name,
+        label: envelope.label || 'Snapshot Backup',
+        kind: envelope.kind || 'manual',
+        createdAt: envelope.exportedAt,
+        createdBy: envelope.exportedBy || 'Pengurus Yayasan',
+        sizeBytes: buf.length,
+        foundationName: preview.foundationName,
+        unitsCount: preview.unitsCount,
+        teachersCount: preview.teachersCount,
+        studentsCount: preview.studentsCount,
+        ppdbCount: preview.ppdbCount,
+        accountsCount: preview.accountsCount,
+        ppdbFilesCount: preview.ppdbFilesCount,
+      });
+    } catch {
+      // skip invalid/corrupted snapshot file
+    }
+  }
+  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function applyValidatedBackupRestore(
+  envelope: BackupEnvelope,
+  preview: SystemBackupPreview,
+  options: {
+    restoreAuthAccounts: boolean;
+    restoreInquiries: boolean;
+    restoreUpdateConfig: boolean;
+  },
+  actorName: string
+): SystemRestoreResult {
+  const safetySnapshot = createServerBackupSnapshot({
+    createdBy: actorName,
+    kind: 'pre-restore',
+    label: `Snapshot otomatis sebelum restore (${preview.foundationName})`,
+  });
+
+  saveDb(envelope.payload.foundationDb);
+  // Run normalization/migration check immediately so restored DB is cleanly shaped
+  ensureDb();
+
+  let restoredAuthAccounts = false;
+  if (
+    options.restoreAuthAccounts &&
+    envelope.payload.authStore &&
+    Array.isArray(envelope.payload.authStore.accounts)
+  ) {
+    saveAuthStore(envelope.payload.authStore);
+    restoredAuthAccounts = true;
+  }
+
+  let restoredInquiries = false;
+  if (options.restoreInquiries && Array.isArray(envelope.payload.inquiries)) {
+    saveInquiries(envelope.payload.inquiries);
+    restoredInquiries = true;
+  }
+
+  let restoredUpdateConfig = false;
+  if (options.restoreUpdateConfig && envelope.payload.updateConfig) {
+    saveUpdateConfig(envelope.payload.updateConfig);
+    restoredUpdateConfig = true;
+  }
+
+  if (Array.isArray(envelope.payload.ppdbFiles)) {
+    if (!fs.existsSync(PPDB_UPLOAD_DIR)) {
+      fs.mkdirSync(PPDB_UPLOAD_DIR, { recursive: true });
+    }
+    for (const file of envelope.payload.ppdbFiles) {
+      const target = resolvePpdbUploadPath(file.storedName);
+      if (!target) continue;
+      const decoded = Buffer.from(file.dataBase64, 'base64');
+      fs.writeFileSync(target, decoded);
+    }
+  }
+
+  return {
+    ok: true,
+    restoredAt: new Date().toISOString(),
+    safetySnapshotFileName: safetySnapshot.fileName,
+    summary: preview,
+    restoredAuthAccounts,
+    restoredInquiries,
+    restoredUpdateConfig,
+  };
 }
 
 function parseGitHubRepoInput(
@@ -1350,6 +1778,18 @@ function validateParentIdentityInput(
 
 async function startServer() {
   const app = express();
+  app.use(
+    '/api/system/restore',
+    express.raw({
+      type: [
+        'application/octet-stream',
+        'application/gzip',
+        'application/x-gzip',
+        'application/json',
+      ],
+      limit: '50mb',
+    })
+  );
   app.use('/api/public/ppdb', express.json({ limit: '12mb' }));
   app.use('/api/foundation', express.json({ limit: '4mb' }));
   app.use('/api/units', express.json({ limit: '4mb' }));
@@ -4734,6 +5174,17 @@ async function startServer() {
           dependenciesChanged = false;
         }
 
+        // Save automatic safety snapshot on server before syncing application code
+        try {
+          createServerBackupSnapshot({
+            createdBy: user.fullName,
+            kind: 'pre-update',
+            label: `Snapshot otomatis sebelum update (${latestCommit.shortSha})`,
+          });
+        } catch {
+          // Non-fatal if snapshot write skips, protected data directory is still preserved
+        }
+
         const filesUpdated = syncDirectorySafe(stagingDir, appRoot);
 
         // If the deployment directory itself is a git repository, try fast-forwarding metadata safely
@@ -4818,6 +5269,199 @@ async function startServer() {
         } catch {
           // Ignore temporary cleanup failure
         }
+      }
+    }
+  );
+
+  // ==========================================
+  // SYSTEM BACKUP & RESTORE ROUTES (YAYASAN ADMIN ONLY)
+  // ==========================================
+  app.get(
+    '/api/system/backups',
+    requireAuth,
+    requireFoundationAdmin,
+    (_req: AuthenticatedRequest, res) => {
+      try {
+        const snapshots = listServerBackupSnapshots();
+        res.json(snapshots);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Gagal memuat daftar snapshot backup.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/system/backups',
+    requireAuth,
+    requireFoundationAdmin,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const user = req.user!;
+        const rawLabel =
+          typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 100) : '';
+        const snapshot = createServerBackupSnapshot({
+          createdBy: user.fullName,
+          kind: 'manual',
+          label: rawLabel || 'Snapshot Manual Pengurus Yayasan',
+        });
+        res.status(201).json(snapshot);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Gagal membuat snapshot backup di server.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/system/backup/download',
+    requireAuth,
+    requireFoundationAdmin,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const user = req.user!;
+        const { gzipBuffer } = buildBackupBuffer({
+          exportedBy: user.fullName,
+          kind: 'manual',
+          label: 'Unduhan Backup Langsung',
+        });
+        const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const fileName = `yayasan-backup-${datePart}.ycnbackup.gz`;
+        res.setHeader('Content-Type', 'application/gzip');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+        res.send(gzipBuffer);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Gagal membuat file unduhan backup.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/system/backups/:fileName/download',
+    requireAuth,
+    requireFoundationAdmin,
+    (req: AuthenticatedRequest, res) => {
+      const fileName = String(req.params.fileName || '');
+      const target = resolveBackupFilePath(fileName);
+      if (!target || !fs.existsSync(target)) {
+        res.status(404).json({ error: 'Berkas snapshot backup tidak ditemukan.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/gzip');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.sendFile(target);
+    }
+  );
+
+  app.delete(
+    '/api/system/backups/:fileName',
+    requireAuth,
+    requireFoundationAdmin,
+    (req: AuthenticatedRequest, res) => {
+      const fileName = String(req.params.fileName || '');
+      const target = resolveBackupFilePath(fileName);
+      if (!target || !fs.existsSync(target)) {
+        res.status(404).json({ error: 'Berkas snapshot backup tidak ditemukan.' });
+        return;
+      }
+      try {
+        fs.unlinkSync(target);
+        res.json({ ok: true });
+      } catch {
+        res.status(500).json({ error: 'Gagal menghapus berkas snapshot backup.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/system/restore/preview',
+    requireAuth,
+    requireFoundationAdmin,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const rawBuf = Buffer.isBuffer(req.body)
+          ? req.body
+          : typeof req.body === 'object' && req.body !== null
+            ? Buffer.from(JSON.stringify(req.body), 'utf-8')
+            : Buffer.alloc(0);
+        const { preview } = parseAndValidateBackupBuffer(rawBuf);
+        res.json(preview);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Berkas backup tidak valid.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/system/restore',
+    requireAuth,
+    requireFoundationAdmin,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const user = req.user!;
+        const rawBuf = Buffer.isBuffer(req.body)
+          ? req.body
+          : typeof req.body === 'object' && req.body !== null
+            ? Buffer.from(JSON.stringify(req.body), 'utf-8')
+            : Buffer.alloc(0);
+        const { envelope, preview } = parseAndValidateBackupBuffer(rawBuf);
+        const restoreAuthAccounts = req.query.restoreAuthAccounts !== '0';
+        const restoreInquiries = req.query.restoreInquiries !== '0';
+        const restoreUpdateConfig = req.query.restoreUpdateConfig === '1';
+
+        const result = applyValidatedBackupRestore(
+          envelope,
+          preview,
+          { restoreAuthAccounts, restoreInquiries, restoreUpdateConfig },
+          user.fullName
+        );
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal memulihkan data dari berkas backup.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/system/backups/:fileName/restore',
+    requireAuth,
+    requireFoundationAdmin,
+    (req: AuthenticatedRequest, res) => {
+      const fileName = String(req.params.fileName || '');
+      const target = resolveBackupFilePath(fileName);
+      if (!target || !fs.existsSync(target)) {
+        res.status(404).json({ error: 'Berkas snapshot backup tidak ditemukan.' });
+        return;
+      }
+      try {
+        const user = req.user!;
+        const rawBuf = fs.readFileSync(target);
+        const { envelope, preview } = parseAndValidateBackupBuffer(rawBuf);
+        const restoreAuthAccounts = req.body?.restoreAuthAccounts !== false;
+        const restoreInquiries = req.body?.restoreInquiries !== false;
+        const restoreUpdateConfig = req.body?.restoreUpdateConfig === true;
+
+        const result = applyValidatedBackupRestore(
+          envelope,
+          preview,
+          { restoreAuthAccounts, restoreInquiries, restoreUpdateConfig },
+          user.fullName
+        );
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal memulihkan data dari snapshot.',
+        });
       }
     }
   );

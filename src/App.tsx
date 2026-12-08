@@ -1376,7 +1376,7 @@ export default function App() {
       case 'public':
         return 'Pengaturan Website & Profil Yayasan';
       case 'update':
-        return 'Update Aplikasi (GitHub)';
+        return 'Update & Backup Aplikasi';
       case 'unit':
         return activeUnit ? `Unit/Lembaga / ${activeUnit.name}` : 'Unit/Lembaga';
     }
@@ -1450,7 +1450,7 @@ export default function App() {
               { id: 'programs' as const, label: 'Program Lintas Unit', icon: FolderKanban },
               { id: 'finance' as const, label: 'Keuangan Konsolidasi', icon: Wallet },
               { id: 'public' as const, label: 'Pengaturan Website', icon: Globe },
-              { id: 'update' as const, label: 'Update Aplikasi', icon: RefreshCw },
+              { id: 'update' as const, label: 'Update & Backup', icon: RefreshCw },
             ].map((item) => {
               const Icon = item.icon;
               const isActive =
@@ -2447,7 +2447,13 @@ export default function App() {
                 />
               )}
 
-              {route.kind === 'update' && showFullYayasanNav && <SystemUpdateView />}
+              {route.kind === 'update' && showFullYayasanNav && (
+                <SystemUpdateView
+                  onDataRestored={async () => {
+                    await Promise.all([loadWorkspaceData(), loadPublicSite()]);
+                  }}
+                />
+              )}
             </>
           )}
         </main>
